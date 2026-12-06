@@ -1,0 +1,620 @@
+import crypto from "node:crypto";
+import { SG_FOODS_SEED } from "@/data/sg-foods-seed";
+import {
+  formatShortWeekday,
+  getLastNDaysSg,
+  getSgToday,
+} from "@/lib/date-sg";
+import { getSupabaseAdmin } from "@/lib/supabase";
+import type {
+  DailyTrendPoint,
+  FoodCategory,
+  LoggedVia,
+  MacroTotals,
+  MealLog,
+  MealType,
+  ParsedMealItem,
+  SgFood,
+  UserProfile,
+} from "@/types/nutrition";
+
+/**
+ * In-memory fallback store used ONLY when Supabase env vars are not configured yet.
+ * Lets developers test the entire UI & logging loop immediately on `npm run dev`.
+ */
+interface LocalMemoryStore {
+  profiles: Map<string, UserProfile>;
+  foods: SgFood[];
+  logs: MealLog[];
+  pendingBotLogs: Map<
+    string,
+    {
+      id: string;
+      user_id: string;
+      chat_id: number;
+      raw_query: string;
+      meal_type: MealType;
+      items: ParsedMealItem[];
+      status: "pending" | "confirmed" | "cancelled";
+      created_at: string;
+    }
+  >;
+}
+
+const globalForStore = globalThis as unknown as {
+  __sgMacroLocalStore?: LocalMemoryStore;
+};
+
+function getLocalStore(): LocalMemoryStore {
+  if (!globalForStore.__sgMacroLocalStore) {
+    globalForStore.__sgMacroLocalStore = {
+      profiles: new Map(),
+      foods: SG_FOODS_SEED.map((f) => ({
+        ...f,
+        id: f.id ?? crypto.randomUUID(),
+      })),
+      logs: [],
+      pendingBotLogs: new Map(),
+    };
+  }
+  return globalForStore.__sgMacroLocalStore;
+}
+
+export function sumMacros(
+  items: Array<{
+    calories: number;
+    protein_g: number;
+    carbs_g: number;
+    fat_g: number;
+  }>
+): MacroTotals {
+  const totals = items.reduce(
+    (acc, item) => ({
+      calories: acc.calories + Number(item.calories || 0),
+      protein_g: acc.protein_g + Number(item.protein_g || 0),
+      carbs_g: acc.carbs_g + Number(item.carbs_g || 0),
+      fat_g: acc.fat_g + Number(item.fat_g || 0),
+    }),
+    { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }
+  );
+
+  return {
+    calories: Math.round(totals.calories),
+    protein_g: Math.round(totals.protein_g * 10) / 10,
+    carbs_g: Math.round(totals.carbs_g * 10) / 10,
+    fat_g: Math.round(totals.fat_g * 10) / 10,
+  };
+}
+
+export async function getOrCreateProfile(
+  userId: string,
+  defaults?: { telegramId?: number | null; displayName?: string }
+): Promise<UserProfile> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const existing = store.profiles.get(userId);
+    if (existing) return existing;
+    const created: UserProfile = {
+      user_id: userId,
+      telegram_id: defaults?.telegramId ?? null,
+      display_name: defaults?.displayName ?? "SG Tracker",
+      daily_calories: 2000,
+      daily_protein_g: 140,
+      daily_carbs_g: 210,
+      daily_fat_g: 65,
+    };
+    store.profiles.set(userId, created);
+    return created;
+  }
+
+  const { data: existing } = await supabase
+    .from("user_profiles")
+    .select("*")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (existing) {
+    return existing as UserProfile;
+  }
+
+  const { data: inserted, error } = await supabase
+    .from("user_profiles")
+    .upsert(
+      {
+        user_id: userId,
+        telegram_id: defaults?.telegramId ?? null,
+        display_name: defaults?.displayName ?? "SG Tracker",
+      },
+      { onConflict: "user_id" }
+    )
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to create user profile: ${error.message}`);
+  }
+  return inserted as UserProfile;
+}
+
+export async function updateProfileGoals(
+  userId: string,
+  updates: Partial<
+    Pick<
+      UserProfile,
+      | "display_name"
+      | "daily_calories"
+      | "daily_protein_g"
+      | "daily_carbs_g"
+      | "daily_fat_g"
+    >
+  >
+): Promise<UserProfile> {
+  await getOrCreateProfile(userId);
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const store = getLocalStore();
+    const current = store.profiles.get(userId)!;
+    const next: UserProfile = { ...current, ...updates };
+    store.profiles.set(userId, next);
+    return next;
+  }
+
+  const { data, error } = await supabase
+    .from("user_profiles")
+    .update(updates)
+    .eq("user_id", userId)
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to update goals: ${error.message}`);
+  }
+  return data as UserProfile;
+}
+
+export async function listSgFoods(options?: {
+  query?: string;
+  category?: FoodCategory | "all";
+  limit?: number;
+}): Promise<SgFood[]> {
+  const limit = options?.limit ?? 60;
+  const query = options?.query?.trim().toLowerCase() ?? "";
+  const category = options?.category && options.category !== "all" ? options.category : null;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    let results = store.foods;
+    if (category) {
+      results = results.filter((f) => f.category === category);
+    }
+    if (query) {
+      results = scoreAndFilterFoods(results, query);
+    }
+    return results.slice(0, limit);
+  }
+
+  let qb = supabase
+    .from("sg_foods")
+    .select("*")
+    .order("updated_at", { ascending: false })
+    .limit(200);
+
+  if (category) {
+    qb = qb.eq("category", category);
+  }
+
+  const { data, error } = await qb;
+  if (error) {
+    throw new Error(`Failed to load SG foods: ${error.message}`);
+  }
+
+  let foods = (data ?? []) as SgFood[];
+  if (foods.length === 0 && !category) {
+    // If table is created but not yet seeded, surface the built-in seed catalog
+    foods = SG_FOODS_SEED;
+  }
+
+  if (query) {
+    foods = scoreAndFilterFoods(foods, query);
+  }
+
+  return foods.slice(0, limit);
+}
+
+/**
+ * Scores SG food entries against a natural language query (handles aliases, brands, Singlish).
+ */
+export function scoreAndFilterFoods(foods: SgFood[], rawQuery: string): SgFood[] {
+  const q = rawQuery.toLowerCase().trim();
+  const tokens = q
+    .replace(/[^a-z0-9%\s-]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  const scored = foods
+    .map((food) => {
+      const name = food.name.toLowerCase();
+      const brand = (food.brand ?? "").toLowerCase();
+      const aliases = (food.aliases ?? []).map((a) => a.toLowerCase());
+      const haystack = `${name} ${brand} ${aliases.join(" ")}`;
+
+      let score = 0;
+      if (name === q || aliases.includes(q)) score += 100;
+      if (q.includes(name) || aliases.some((a) => a.length >= 3 && q.includes(a))) {
+        score += 55;
+      }
+      if (name.includes(q) || brand.includes(q)) score += 40;
+
+      for (const tok of tokens) {
+        if (name.includes(tok)) score += 12;
+        else if (brand.includes(tok)) score += 10;
+        else if (aliases.some((a) => a.includes(tok))) score += 10;
+        else if (haystack.includes(tok)) score += 4;
+      }
+
+      return { food, score };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  return scored.map((s) => s.food);
+}
+
+export async function upsertSgFood(food: Omit<SgFood, "id">): Promise<SgFood> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const idx = store.foods.findIndex((f) => f.slug === food.slug);
+    const record: SgFood = {
+      ...food,
+      id: idx >= 0 ? store.foods[idx].id : crypto.randomUUID(),
+    };
+    if (idx >= 0) {
+      store.foods[idx] = record;
+    } else {
+      store.foods.unshift(record);
+    }
+    return record;
+  }
+
+  const { data, error } = await supabase
+    .from("sg_foods")
+    .upsert(food, { onConflict: "slug" })
+    .select("*")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to save SG food: ${error.message}`);
+  }
+  return data as SgFood;
+}
+
+export async function getMealLogsByDate(
+  userId: string,
+  loggedDate: string
+): Promise<MealLog[]> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    return store.logs
+      .filter((l) => l.user_id === userId && l.logged_date === loggedDate)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+
+  const { data, error } = await supabase
+    .from("meal_logs")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("logged_date", loggedDate)
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    throw new Error(`Failed to fetch meal logs: ${error.message}`);
+  }
+  return (data ?? []).map(normalizeMealLogRow);
+}
+
+export async function getRecentTrends(
+  userId: string,
+  days = 7,
+  endDate: string = getSgToday()
+): Promise<DailyTrendPoint[]> {
+  const dates = getLastNDaysSg(days, endDate);
+  const startDate = dates[0];
+
+  const supabase = getSupabaseAdmin();
+  let logs: MealLog[] = [];
+
+  if (!supabase) {
+    const store = getLocalStore();
+    logs = store.logs.filter(
+      (l) =>
+        l.user_id === userId &&
+        l.logged_date >= startDate &&
+        l.logged_date <= endDate
+    );
+  } else {
+    const { data, error } = await supabase
+      .from("meal_logs")
+      .select("*")
+      .eq("user_id", userId)
+      .gte("logged_date", startDate)
+      .lte("logged_date", endDate);
+
+    if (error) {
+      throw new Error(`Failed to fetch trend logs: ${error.message}`);
+    }
+    logs = (data ?? []).map(normalizeMealLogRow);
+  }
+
+  return dates.map((date) => {
+    const dayLogs = logs.filter((l) => l.logged_date === date);
+    const totals = sumMacros(dayLogs);
+    return {
+      date,
+      label: formatShortWeekday(date),
+      ...totals,
+      count: dayLogs.length,
+    };
+  });
+}
+
+export async function insertMealLogs(params: {
+  userId: string;
+  loggedDate: string;
+  mealType: MealType;
+  rawQuery?: string | null;
+  loggedVia: LoggedVia;
+  items: ParsedMealItem[];
+  cacheVerifiedToDb?: boolean;
+  profileDefaults?: { telegramId?: number | null; displayName?: string };
+}): Promise<MealLog[]> {
+  await getOrCreateProfile(params.userId, params.profileDefaults);
+
+  // Optionally cache newly discovered web-grounded brand items into sg_foods
+  const cachedIds = new Map<number, string>();
+  if (params.cacheVerifiedToDb) {
+    for (let i = 0; i < params.items.length; i++) {
+      const item = params.items[i];
+      if (
+        item.can_cache_to_db &&
+        !item.matched_food_id &&
+        (item.source_type === "web_grounded" ||
+          item.source_type === "brand_official")
+      ) {
+        const slug = slugifyFood(
+          `${item.brand ?? "sg"}-${item.item_name}-${item.serving_desc}`
+        );
+        try {
+          const saved = await upsertSgFood({
+            slug,
+            name: item.item_name,
+            brand: item.brand,
+            category: item.category ?? "other",
+            aliases: [item.item_name.toLowerCase()],
+            serving_desc: item.serving_desc,
+            calories: Math.round(item.calories / Math.max(item.quantity, 0.01)),
+            protein_g:
+              Math.round(
+                (item.protein_g / Math.max(item.quantity, 0.01)) * 10
+              ) / 10,
+            carbs_g:
+              Math.round((item.carbs_g / Math.max(item.quantity, 0.01)) * 10) /
+              10,
+            fat_g:
+              Math.round((item.fat_g / Math.max(item.quantity, 0.01)) * 10) /
+              10,
+            source_type: item.source_type,
+            source_name: item.source_name,
+            source_url: item.source_url,
+            notes: item.notes,
+          });
+          if (saved.id) cachedIds.set(i, saved.id);
+        } catch {
+          // Non-fatal: still save the user's meal log
+        }
+      }
+    }
+  }
+
+  const rows = params.items.map((item, idx) => ({
+    user_id: params.userId,
+    logged_date: params.loggedDate,
+    meal_type: params.mealType,
+    raw_query: params.rawQuery ?? null,
+    item_name: item.item_name,
+    brand: item.brand ?? null,
+    serving_desc: item.serving_desc,
+    quantity: item.quantity || 1,
+    calories: Math.round(item.calories),
+    protein_g: Math.round(item.protein_g * 10) / 10,
+    carbs_g: Math.round(item.carbs_g * 10) / 10,
+    fat_g: Math.round(item.fat_g * 10) / 10,
+    source_type: item.source_type ?? "estimate",
+    source_name: item.source_name ?? null,
+    source_url: item.source_url ?? null,
+    confidence: item.confidence ?? "medium",
+    food_id: item.matched_food_id ?? cachedIds.get(idx) ?? null,
+    logged_via: params.loggedVia,
+  }));
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const nowIso = new Date().toISOString();
+    const inserted: MealLog[] = rows.map((r) => ({
+      ...r,
+      id: crypto.randomUUID(),
+      created_at: nowIso,
+    }));
+    store.logs.unshift(...inserted);
+    return inserted;
+  }
+
+  const { data, error } = await supabase
+    .from("meal_logs")
+    .insert(rows)
+    .select("*");
+
+  if (error) {
+    throw new Error(`Failed to save meal logs: ${error.message}`);
+  }
+  return (data ?? []).map(normalizeMealLogRow);
+}
+
+export async function deleteMealLog(
+  userId: string,
+  logId: string
+): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const before = store.logs.length;
+    store.logs = store.logs.filter(
+      (l) => !(l.id === logId && l.user_id === userId)
+    );
+    return store.logs.length < before;
+  }
+
+  const { error, count } = await supabase
+    .from("meal_logs")
+    .delete({ count: "exact" })
+    .eq("id", logId)
+    .eq("user_id", userId);
+
+  if (error) {
+    throw new Error(`Failed to delete meal log: ${error.message}`);
+  }
+  return (count ?? 0) > 0;
+}
+
+// --- Pending Telegram Bot Log Helpers ---
+
+export async function createPendingBotLog(params: {
+  userId: string;
+  chatId: number;
+  rawQuery: string;
+  mealType: MealType;
+  items: ParsedMealItem[];
+  displayName?: string;
+  telegramId?: number;
+}): Promise<string> {
+  await getOrCreateProfile(params.userId, {
+    telegramId: params.telegramId,
+    displayName: params.displayName,
+  });
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const id = crypto.randomUUID();
+    store.pendingBotLogs.set(id, {
+      id,
+      user_id: params.userId,
+      chat_id: params.chatId,
+      raw_query: params.rawQuery,
+      meal_type: params.mealType,
+      items: params.items,
+      status: "pending",
+      created_at: new Date().toISOString(),
+    });
+    return id;
+  }
+
+  const { data, error } = await supabase
+    .from("pending_bot_logs")
+    .insert({
+      user_id: params.userId,
+      chat_id: params.chatId,
+      raw_query: params.rawQuery,
+      meal_type: params.mealType,
+      items: params.items,
+      status: "pending",
+    })
+    .select("id")
+    .single();
+
+  if (error) {
+    throw new Error(`Failed to store pending bot log: ${error.message}`);
+  }
+  return data.id as string;
+}
+
+export async function getPendingBotLog(pendingId: string) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return getLocalStore().pendingBotLogs.get(pendingId) ?? null;
+  }
+
+  const { data, error } = await supabase
+    .from("pending_bot_logs")
+    .select("*")
+    .eq("id", pendingId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to load pending bot log: ${error.message}`);
+  }
+  return data as {
+    id: string;
+    user_id: string;
+    chat_id: number;
+    raw_query: string;
+    meal_type: MealType;
+    items: ParsedMealItem[];
+    status: "pending" | "confirmed" | "cancelled";
+  } | null;
+}
+
+export async function markPendingBotLogStatus(
+  pendingId: string,
+  status: "confirmed" | "cancelled"
+) {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const entry = getLocalStore().pendingBotLogs.get(pendingId);
+    if (entry) entry.status = status;
+    return;
+  }
+
+  await supabase
+    .from("pending_bot_logs")
+    .update({ status })
+    .eq("id", pendingId);
+}
+
+function normalizeMealLogRow(row: Record<string, unknown>): MealLog {
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id),
+    logged_date: String(row.logged_date),
+    meal_type: (row.meal_type as MealType) ?? "snack",
+    raw_query: row.raw_query ? String(row.raw_query) : null,
+    item_name: String(row.item_name),
+    brand: row.brand ? String(row.brand) : null,
+    serving_desc: String(row.serving_desc),
+    quantity: Number(row.quantity ?? 1),
+    calories: Number(row.calories ?? 0),
+    protein_g: Number(row.protein_g ?? 0),
+    carbs_g: Number(row.carbs_g ?? 0),
+    fat_g: Number(row.fat_g ?? 0),
+    source_type: (row.source_type as MealLog["source_type"]) ?? "estimate",
+    source_name: row.source_name ? String(row.source_name) : null,
+    source_url: row.source_url ? String(row.source_url) : null,
+    confidence: (row.confidence as MealLog["confidence"]) ?? "medium",
+    food_id: row.food_id ? String(row.food_id) : null,
+    logged_via: (row.logged_via as LoggedVia) ?? "web",
+    created_at: String(row.created_at),
+  };
+}
+
+export function slugifyFood(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72);
+}

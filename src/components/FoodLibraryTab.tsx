@@ -1,0 +1,367 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  ExternalLink,
+  Loader2,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
+import { SourceBadge } from "@/components/NaturalLanguageLogger";
+import { clientApi, triggerHaptic } from "@/lib/client-api";
+import type { FoodCategory, MealType, SgFood } from "@/types/nutrition";
+
+const CATEGORIES: Array<{ value: FoodCategory | "all"; label: string }> = [
+  { value: "all", label: "All SG" },
+  { value: "hawker", label: "Hawker" },
+  { value: "fast_food", label: "Fast Food SG" },
+  { value: "bubble_tea", label: "Bubble Tea" },
+  { value: "kopitiam", label: "Kopitiam" },
+  { value: "protein_bowl", label: "Bowls" },
+  { value: "cafe_bakery", label: "Cafe/Snacks" },
+  { value: "supermarket", label: "Supermarket" },
+];
+
+interface FoodLibraryTabProps {
+  selectedDate: string;
+  onLogged: (message: string) => void;
+}
+
+export function FoodLibraryTab({
+  selectedDate,
+  onLogged,
+}: FoodLibraryTabProps) {
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<FoodCategory | "all">("all");
+  const [foods, setFoods] = useState<SgFood[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loggingSlug, setLoggingSlug] = useState<string | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+
+  // New food form state
+  const [newName, setNewName] = useState("");
+  const [newBrand, setNewBrand] = useState("");
+  const [newCategory, setNewCategory] = useState<FoodCategory>("hawker");
+  const [newServing, setNewServing] = useState("1 serving");
+  const [newCal, setNewCal] = useState("");
+  const [newProtein, setNewProtein] = useState("");
+  const [newCarbs, setNewCarbs] = useState("");
+  const [newFat, setNewFat] = useState("");
+  const [newSourceUrl, setNewSourceUrl] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
+
+  async function loadFoods(q: string, cat: FoodCategory | "all") {
+    setLoading(true);
+    try {
+      const res = await clientApi.searchFoods(q, cat);
+      setFoods(res.foods);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadFoods(query, category);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [query, category]);
+
+  async function quickLogFood(food: SgFood) {
+    setLoggingSlug(food.slug);
+    triggerHaptic("light");
+    try {
+      const mealType: MealType =
+        food.category === "bubble_tea" || food.category === "kopitiam"
+          ? "drink"
+          : "lunch";
+      await clientApi.saveLogs({
+        logged_date: selectedDate,
+        meal_type: mealType,
+        raw_query: food.name,
+        cache_verified_to_db: false,
+        items: [
+          {
+            item_name: food.name,
+            brand: food.brand,
+            category: food.category,
+            serving_desc: food.serving_desc,
+            quantity: 1,
+            calories: food.calories,
+            protein_g: food.protein_g,
+            carbs_g: food.carbs_g,
+            fat_g: food.fat_g,
+            source_type: food.source_type,
+            source_name: food.source_name,
+            source_url: food.source_url,
+            confidence: food.source_type === "estimate" ? "medium" : "high",
+            notes: food.notes,
+            matched_food_id: food.id ?? null,
+          },
+        ],
+      });
+      triggerHaptic("success");
+      onLogged(`Logged ${food.name} (+${food.calories} kcal)`);
+    } finally {
+      setLoggingSlug(null);
+    }
+  }
+
+  async function handleCreateFood(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newName.trim() || !newCal) return;
+    setIsCreating(true);
+    try {
+      await clientApi.createFood({
+        name: newName.trim(),
+        brand: newBrand.trim() || null,
+        category: newCategory,
+        serving_desc: newServing.trim() || "1 serving",
+        calories: Number(newCal) || 0,
+        protein_g: Number(newProtein) || 0,
+        carbs_g: Number(newCarbs) || 0,
+        fat_g: Number(newFat) || 0,
+        source_url: newSourceUrl.trim() || null,
+      });
+      setShowAddForm(false);
+      setNewName("");
+      setNewBrand("");
+      setNewCal("");
+      setNewProtein("");
+      setNewCarbs("");
+      setNewFat("");
+      setNewSourceUrl("");
+      triggerHaptic("success");
+      await loadFoods(query, category);
+    } finally {
+      setIsCreating(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              SG Food Source-of-Truth Catalog
+            </h2>
+            <p className="text-xs text-slate-500">
+              HPB SG FoodID, McDonald&apos;s SG, CHAGEE & cached web entries
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+          >
+            {showAddForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {showAddForm ? "Close" : "Add Food"}
+          </button>
+        </div>
+
+        {/* Add Custom Verified SG Food Form */}
+        {showAddForm && (
+          <form
+            onSubmit={handleCreateFood}
+            className="mt-3 space-y-2.5 rounded-xl border border-teal-100 bg-teal-50/40 p-3"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                required
+                placeholder="Food name (e.g. CHAGEE Osmanthus L 0%)"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"
+              />
+              <input
+                type="text"
+                placeholder="Brand (optional)"
+                value={newBrand}
+                onChange={(e) => setNewBrand(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"
+              />
+              <select
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value as FoodCategory)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"
+              >
+                {CATEGORIES.filter((c) => c.value !== "all").map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="Serving (e.g. 1 cup 500ml)"
+                value={newServing}
+                onChange={(e) => setNewServing(e.target.value)}
+                className="col-span-2 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              <input
+                type="number"
+                required
+                min="0"
+                placeholder="Kcal*"
+                value={newCal}
+                onChange={(e) => setNewCal(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              />
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                placeholder="Prot (g)"
+                value={newProtein}
+                onChange={(e) => setNewProtein(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              />
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                placeholder="Carbs (g)"
+                value={newCarbs}
+                onChange={(e) => setNewCarbs(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              />
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                placeholder="Fat (g)"
+                value={newFat}
+                onChange={(e) => setNewFat(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              />
+            </div>
+
+            <input
+              type="url"
+              placeholder="Source URL (optional, e.g. official SG menu link)"
+              value={newSourceUrl}
+              onChange={(e) => setNewSourceUrl(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-teal-500 focus:outline-none"
+            />
+
+            <button
+              type="submit"
+              disabled={isCreating}
+              className="w-full rounded-lg bg-teal-600 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+            >
+              {isCreating ? "Saving..." : "Save to SG Food Catalog"}
+            </button>
+          </form>
+        )}
+
+        {/* Search Input */}
+        <div className="relative mt-3">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search filet o fish, chagee, chicken rice, kopi..."
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm focus:border-teal-500 focus:bg-white focus:outline-none"
+          />
+        </div>
+
+        {/* Category Filter Chips */}
+        <div className="no-scrollbar mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5">
+          {CATEGORIES.map((cat) => (
+            <button
+              key={cat.value}
+              type="button"
+              onClick={() => setCategory(cat.value)}
+              className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition ${
+                category === cat.value
+                  ? "bg-slate-900 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Results List */}
+      {loading ? (
+        <div className="flex items-center justify-center py-10 text-slate-400">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : foods.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          No matching items in the catalog yet. Try checking it on the{" "}
+          <strong>Today</strong> tab to fetch live Singapore web results!
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {foods.map((food) => (
+            <div
+              key={food.slug}
+              className="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {food.brand ? `${food.brand} · ` : ""}
+                    {food.name}
+                  </h3>
+                  <SourceBadge sourceType={food.source_type} />
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {food.serving_desc}
+                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                  <span className="font-bold text-slate-900">
+                    {food.calories} kcal
+                  </span>
+                  <span className="text-emerald-700">P {food.protein_g}g</span>
+                  <span className="text-amber-700">C {food.carbs_g}g</span>
+                  <span className="text-rose-700">F {food.fat_g}g</span>
+                </div>
+                {food.notes && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {food.notes}
+                  </p>
+                )}
+                {food.source_url && (
+                  <a
+                    href={food.source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
+                  >
+                    {food.source_name || "View source"}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => quickLogFood(food)}
+                disabled={loggingSlug === food.slug}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-teal-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-teal-700 disabled:opacity-50"
+              >
+                {loggingSlug === food.slug ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+                Log
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

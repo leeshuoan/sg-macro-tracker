@@ -42,8 +42,9 @@ export function FoodLibraryTab({
   const [view, setView] = useState<CatalogView>("sg");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<FoodCategory | "all">("all");
-  const [foods, setFoods] = useState<SgFood[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [sgFoods, setSgFoods] = useState<SgFood[]>([]);
+  const [mineFoods, setMineFoods] = useState<SgFood[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [loggingSlug, setLoggingSlug] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [qtyBySlug, setQtyBySlug] = useState<Record<string, string>>({});
@@ -61,26 +62,37 @@ export function FoodLibraryTab({
   const [newSourceUrl, setNewSourceUrl] = useState("");
   const [isCreating, setIsCreating] = useState(false);
 
-  async function loadFoods(
-    q: string,
-    cat: FoodCategory | "all",
-    activeView: CatalogView
-  ) {
-    setLoading(true);
+  async function refreshCatalogs(showSpinner = false) {
+    if (showSpinner) setInitialLoading(true);
     try {
-      const res = await clientApi.searchFoods(q, cat, activeView);
-      setFoods(res.foods);
+      const [sgRes, mineRes] = await Promise.all([
+        clientApi.searchFoods("", "all", "sg"),
+        clientApi.searchFoods("", "all", "mine"),
+      ]);
+      setSgFoods(sgRes.foods);
+      setMineFoods(mineRes.foods);
     } finally {
-      setLoading(false);
+      setInitialLoading(false);
     }
   }
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadFoods(query, category, view);
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [query, category, view]);
+    refreshCatalogs(true);
+  }, []);
+
+  // Instant client-side filtering — zero debounce delay, zero spinner flash on tab switch
+  const activePool = view === "mine" ? mineFoods : sgFoods;
+  const normQuery = query.trim().toLowerCase();
+  const foods = activePool.filter((food) => {
+    if (view === "sg" && category !== "all" && food.category !== category) {
+      return false;
+    }
+    if (!normQuery) return true;
+    const haystack = `${food.name} ${food.brand ?? ""} ${(food.aliases ?? []).join(" ")}`.toLowerCase();
+    return normQuery
+      .split(/\s+/)
+      .every((tok) => haystack.includes(tok));
+  });
 
   function getMultiplier(slug: string): number {
     const raw = qtyBySlug[slug];
@@ -144,7 +156,7 @@ export function FoodLibraryTab({
     triggerHaptic("light");
     try {
       await clientApi.deleteSavedFood(food.id);
-      setFoods((prev) => prev.filter((f) => f.id !== food.id));
+      setMineFoods((prev) => prev.filter((f) => f.id !== food.id));
     } finally {
       setDeletingId(null);
     }
@@ -155,7 +167,7 @@ export function FoodLibraryTab({
     if (!newName.trim() || !newCal) return;
     setIsCreating(true);
     try {
-      await clientApi.createFood({
+      const res = await clientApi.createFood({
         name: newName.trim(),
         brand: newBrand.trim() || null,
         category: newCategory,
@@ -166,6 +178,10 @@ export function FoodLibraryTab({
         fat_g: Number(newFat) || 0,
         source_url: newSourceUrl.trim() || null,
       });
+      setMineFoods((prev) => [
+        res.food,
+        ...prev.filter((f) => f.slug !== res.food.slug),
+      ]);
       setShowAddForm(false);
       setNewName("");
       setNewBrand("");
@@ -176,7 +192,6 @@ export function FoodLibraryTab({
       setNewSourceUrl("");
       triggerHaptic("success");
       setView("mine");
-      await loadFoods(query, category, "mine");
     } finally {
       setIsCreating(false);
     }
@@ -393,7 +408,7 @@ export function FoodLibraryTab({
       </div>
 
       {/* Results List */}
-      {loading ? (
+      {initialLoading ? (
         <div className="flex items-center justify-center py-10 text-slate-400">
           <Loader2 className="h-5 w-5 animate-spin" />
         </div>

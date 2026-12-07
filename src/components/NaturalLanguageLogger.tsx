@@ -6,12 +6,23 @@ import {
   ExternalLink,
   Globe,
   Loader2,
+  Minus,
+  Plus,
   Search,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import { NumericInput } from "@/components/NumericInput";
 import { clientApi, triggerHaptic } from "@/lib/client-api";
+import {
+  computeBasePerUnit,
+  formatCleanNumber,
+  sanitizeNumericInput,
+  scaleMacrosFromBase,
+  type EstimateTier,
+  type MacroValues,
+} from "@/lib/number-input";
 import type {
   MealType,
   NutritionLookupResult,
@@ -68,6 +79,28 @@ export function SourceBadge({ sourceType }: { sourceType: SourceType }) {
   );
 }
 
+interface DraftRow {
+  item: ParsedMealItem;
+  base: MacroValues;
+  rangeBases: { low: MacroValues; mid: MacroValues; high: MacroValues } | null;
+  tier: EstimateTier;
+  qtyText: string;
+}
+
+const ESTIMATE_TIERS: Array<{
+  key: EstimateTier;
+  label: string;
+  hint: string;
+}> = [
+  { key: "low", label: "Lighter", hint: "Less oil / smaller scoop" },
+  { key: "mid", label: "Typical", hint: "Suggested median" },
+  { key: "high", label: "Generous", hint: "Extra oil / safer cut" },
+];
+
+function formatMultiplier(n: number): string {
+  return formatCleanNumber(n, 2);
+}
+
 interface NaturalLanguageLoggerProps {
   selectedDate: string;
   onLogged: (message: string) => void;
@@ -84,9 +117,11 @@ export function NaturalLanguageLogger({
   const [error, setError] = useState<string | null>(null);
 
   const [result, setResult] = useState<NutritionLookupResult | null>(null);
-  const [draftItems, setDraftItems] = useState<ParsedMealItem[]>([]);
+  const [draftRows, setDraftRows] = useState<DraftRow[]>([]);
   const [mealType, setMealType] = useState<MealType>("lunch");
   const [cacheVerifiedToDb, setCacheVerifiedToDb] = useState(true);
+
+  const draftItems = draftRows.map((r) => r.item);
 
   async function runLookup(inputQuery?: string) {
     const q = (inputQuery ?? query).trim();
@@ -100,7 +135,25 @@ export function NaturalLanguageLogger({
     try {
       const data = await clientApi.lookupNutrition(q, forceWebSearch);
       setResult(data);
-      setDraftItems(data.items);
+      setDraftRows(
+        data.items.map((item) => {
+          const qty = Math.max(item.quantity || 1, 0.01);
+          const rangeBases = item.estimate_range
+            ? {
+                low: computeBasePerUnit(item.estimate_range.low, qty),
+                mid: computeBasePerUnit(item.estimate_range.mid, qty),
+                high: computeBasePerUnit(item.estimate_range.high, qty),
+              }
+            : null;
+          return {
+            item,
+            base: rangeBases ? rangeBases.mid : computeBasePerUnit(item, qty),
+            rangeBases,
+            tier: "mid",
+            qtyText: formatMultiplier(qty),
+          };
+        })
+      );
       setMealType(data.suggested_meal_type);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lookup failed");
@@ -110,19 +163,74 @@ export function NaturalLanguageLogger({
     }
   }
 
-  function scaleItem(index: number, newQty: number) {
-    setDraftItems((prev) =>
-      prev.map((item, idx) => {
-        if (idx !== index) return item;
-        const oldQty = Math.max(item.quantity, 0.01);
-        const ratio = newQty / oldQty;
+  function selectEstimateTier(index: number, tier: EstimateTier) {
+    triggerHaptic("light");
+    setDraftRows((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index || !row.rangeBases) return row;
+        const nextBase = row.rangeBases[tier];
+        const scaled = scaleMacrosFromBase(nextBase, row.item.quantity || 1);
         return {
-          ...item,
-          quantity: newQty,
-          calories: Math.round(item.calories * ratio),
-          protein_g: Math.round(item.protein_g * ratio * 10) / 10,
-          carbs_g: Math.round(item.carbs_g * ratio * 10) / 10,
-          fat_g: Math.round(item.fat_g * ratio * 10) / 10,
+          ...row,
+          tier,
+          base: nextBase,
+          item: {
+            ...row.item,
+            ...scaled,
+          },
+        };
+      })
+    );
+  }
+
+  function applyMultiplier(index: number, newQty: number, customText?: string) {
+    setDraftRows((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const scaled = scaleMacrosFromBase(row.base, newQty);
+        return {
+          ...row,
+          qtyText: customText ?? formatMultiplier(scaled.quantity),
+          item: {
+            ...row.item,
+            ...scaled,
+          },
+        };
+      })
+    );
+  }
+
+  function handleCustomQtyChange(index: number, raw: string) {
+    const cleaned = sanitizeNumericInput(raw, { allowDecimal: true });
+    if (cleaned === null) return;
+    const parsed = Number(cleaned);
+    if (cleaned !== "" && !cleaned.endsWith(".") && Number.isFinite(parsed) && parsed > 0) {
+      applyMultiplier(index, parsed, cleaned);
+    } else {
+      setDraftRows((prev) =>
+        prev.map((row, idx) =>
+          idx === index ? { ...row, qtyText: cleaned } : row
+        )
+      );
+    }
+  }
+
+  function handleCustomQtyBlur(index: number) {
+    setDraftRows((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const parsed = Number(row.qtyText);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return { ...row, qtyText: formatMultiplier(row.item.quantity) };
+        }
+        const scaled = scaleMacrosFromBase(row.base, parsed);
+        return {
+          ...row,
+          qtyText: formatMultiplier(scaled.quantity),
+          item: {
+            ...row.item,
+            ...scaled,
+          },
         };
       })
     );
@@ -131,18 +239,26 @@ export function NaturalLanguageLogger({
   function updateItemField(
     index: number,
     field: "calories" | "protein_g" | "carbs_g" | "fat_g",
-    raw: string
+    val: number
   ) {
-    const val = Math.max(0, Number(raw) || 0);
-    setDraftItems((prev) =>
-      prev.map((item, idx) =>
-        idx === index ? { ...item, [field]: val } : item
-      )
+    setDraftRows((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const qty = Math.max(row.item.quantity || 1, 0.01);
+        return {
+          ...row,
+          base: {
+            ...row.base,
+            [field]: val / qty,
+          },
+          item: { ...row.item, [field]: val },
+        };
+      })
     );
   }
 
   function removeItem(index: number) {
-    setDraftItems((prev) => prev.filter((_, i) => i !== index));
+    setDraftRows((prev) => prev.filter((_, i) => i !== index));
   }
 
   async function handleSave() {
@@ -160,7 +276,7 @@ export function NaturalLanguageLogger({
       const totalCals = draftItems.reduce((s, i) => s + i.calories, 0);
       triggerHaptic("success");
       setResult(null);
-      setDraftItems([]);
+      setDraftRows([]);
       setQuery("");
       onLogged(`Saved ${draftItems.length} item(s) (+${Math.round(totalCals)} kcal)`);
     } catch (err) {
@@ -282,7 +398,7 @@ export function NaturalLanguageLogger({
               type="button"
               onClick={() => {
                 setResult(null);
-                setDraftItems([]);
+                setDraftRows([]);
               }}
               className="text-xs font-medium text-slate-500 hover:text-slate-700"
             >
@@ -317,7 +433,9 @@ export function NaturalLanguageLogger({
 
           {/* Editable Item Cards */}
           <div className="space-y-2.5">
-            {draftItems.map((item, idx) => (
+            {draftRows.map((row, idx) => {
+              const { item } = row;
+              return (
               <div
                 key={`${item.item_name}-${idx}`}
                 className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
@@ -362,49 +480,141 @@ export function NaturalLanguageLogger({
                   </button>
                 </div>
 
-                {/* Quick portion scaler */}
-                <div className="mt-2 flex items-center gap-1.5">
+                {/* Estimate Range Picker (ONLY shown when certainty < 90%) */}
+                {row.rangeBases && (
+                  <div className="mt-2.5 rounded-lg border border-amber-200/80 bg-amber-50/50 p-2">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-amber-900/80">
+                      <span>Estimate Range</span>
+                      <span>
+                        {item.certainty_pct
+                          ? `~${item.certainty_pct}% certainty`
+                          : "Varies by stall / portion"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {ESTIMATE_TIERS.map((opt) => {
+                        const scaledOpt = scaleMacrosFromBase(
+                          row.rangeBases![opt.key],
+                          item.quantity || 1
+                        );
+                        const active = row.tier === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            title={opt.hint}
+                            onClick={() => selectEstimateTier(idx, opt.key)}
+                            className={`rounded-lg px-2 py-1.5 text-center transition ${
+                              active
+                                ? "bg-teal-600 text-white shadow-sm"
+                                : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold leading-tight">
+                              {opt.label}
+                            </div>
+                            <div
+                              className={`mt-0.5 text-[10px] font-medium tabular-nums ${
+                                active ? "text-teal-100" : "text-slate-500"
+                              }`}
+                            >
+                              {scaledOpt.calories} kcal
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Quick & Custom portion multiplier */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-medium text-slate-500">
                     Portion:
                   </span>
-                  {[0.5, 1, 1.5, 2].map((mult) => (
+                  {[0.5, 0.75, 1, 1.5, 2].map((mult) => (
                     <button
                       key={mult}
                       type="button"
-                      onClick={() => scaleItem(idx, mult)}
+                      onClick={() => {
+                        triggerHaptic("light");
+                        applyMultiplier(idx, mult);
+                      }}
                       className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
-                        Math.abs(item.quantity - mult) < 0.01
+                        Math.abs(item.quantity - mult) < 0.005
                           ? "bg-teal-600 text-white"
                           : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
                       }`}
                     >
-                      {mult}x
+                      {mult}×
                     </button>
                   ))}
+
+                  {/* Custom multiplier stepper & free-text input */}
+                  <div className="ml-auto inline-flex items-center rounded-lg border border-slate-200 bg-white">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("light");
+                        applyMultiplier(
+                          idx,
+                          Math.max(0.25, Math.round((item.quantity - 0.25) * 100) / 100)
+                        );
+                      }}
+                      className="px-1.5 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      aria-label="Decrease portion"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={draftRows[idx]?.qtyText ?? formatMultiplier(item.quantity)}
+                      onChange={(e) => handleCustomQtyChange(idx, e.target.value)}
+                      onBlur={() => handleCustomQtyBlur(idx)}
+                      aria-label="Custom portion multiplier"
+                      className="w-11 border-x border-slate-200 py-0.5 text-center text-[11px] font-semibold tabular-nums text-slate-900 focus:bg-teal-50/40 focus:outline-none"
+                    />
+                    <span className="pl-1 text-[10px] font-semibold text-slate-400">
+                      ×
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("light");
+                        applyMultiplier(
+                          idx,
+                          Math.round((item.quantity + 0.25) * 100) / 100
+                        );
+                      }}
+                      className="px-1.5 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      aria-label="Increase portion"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Inline editable macros */}
+                {/* Inline editable macros (NumericInput prevents "017" leading-zero bug) */}
                 <div className="mt-2.5 grid grid-cols-4 gap-2">
                   {(
                     [
-                      ["calories", "Kcal"],
-                      ["protein_g", "Protein (g)"],
-                      ["carbs_g", "Carbs (g)"],
-                      ["fat_g", "Fat (g)"],
+                      ["calories", "Kcal", false, 0],
+                      ["protein_g", "Protein (g)", true, 1],
+                      ["carbs_g", "Carbs (g)", true, 1],
+                      ["fat_g", "Fat (g)", true, 1],
                     ] as const
-                  ).map(([field, label]) => (
+                  ).map(([field, label, allowDecimal, maxDecimals]) => (
                     <label key={field} className="block">
                       <span className="block text-[10px] font-medium text-slate-500">
                         {label}
                       </span>
-                      <input
-                        type="number"
-                        step={field === "calories" ? "1" : "0.5"}
-                        min="0"
+                      <NumericInput
                         value={item[field]}
-                        onChange={(e) =>
-                          updateItemField(idx, field, e.target.value)
-                        }
+                        onChange={(val) => updateItemField(idx, field, val)}
+                        allowDecimal={allowDecimal}
+                        maxDecimals={maxDecimals}
+                        ariaLabel={label}
                         className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
                       />
                     </label>
@@ -417,7 +627,8 @@ export function NaturalLanguageLogger({
                   </p>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Meal Type & Save */}

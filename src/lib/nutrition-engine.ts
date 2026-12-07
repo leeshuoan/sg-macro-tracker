@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 import { suggestMealTypeBySgHour } from "@/lib/date-sg";
+import { normalizeEstimateRange } from "@/lib/number-input";
 import { listSgFoods, sumMacros } from "@/lib/repository";
 import { isGeminiConfigured } from "@/lib/supabase";
 import {
@@ -15,6 +16,13 @@ import type {
   ParsedMealItem,
   SgFood,
 } from "@/types/nutrition";
+
+const MacroBoundSchema = z.object({
+  calories: z.number().nonnegative(),
+  protein_g: z.number().nonnegative(),
+  carbs_g: z.number().nonnegative(),
+  fat_g: z.number().nonnegative(),
+});
 
 const ParsedItemSchema = z.object({
   item_name: z.string().min(1),
@@ -44,6 +52,15 @@ const ParsedItemSchema = z.object({
   source_name: z.string().nullable().optional().default(null),
   source_url: z.string().nullable().optional().default(null),
   confidence: z.enum(["high", "medium", "low"]).default("medium"),
+  certainty_pct: z.number().min(0).max(100).optional(),
+  estimate_range: z
+    .object({
+      low: MacroBoundSchema,
+      high: MacroBoundSchema,
+    })
+    .nullable()
+    .optional()
+    .default(null),
   notes: z.string().nullable().optional().default(null),
   matched_slug: z.string().nullable().optional().default(null),
   can_cache_to_db: z.boolean().optional().default(false),
@@ -74,10 +91,23 @@ export async function lookupSgNutrition(
   const defaultMealType = suggestMealTypeBySgHour();
   const candidates = await listSgFoods({ query, limit: 8 });
 
-  // Tier 1 Fast Path: Exact unmodified single-item hit from verified SG DB
+  // Tier 1 Fast Path: Exact unmodified single-item hit for published high-certainty brand specs
+  // (Hawker / HPB / estimate dishes route through Gemini when configured to generate dish-specific Lighter/Typical/Generous ranges)
   if (!options?.forceWebSearch && !MODIFIER_REGEX.test(query)) {
     const exact = findExactFoodMatch(candidates, query);
-    if (exact) {
+    const isHighCertaintyPublished =
+      exact &&
+      exact.source_type === "brand_official" &&
+      exact.category !== "hawker";
+
+    if (exact && (isHighCertaintyPublished || !isGeminiConfigured())) {
+      const certaintyPct = isHighCertaintyPublished ? 95 : 75;
+      const midMacros = {
+        calories: exact.calories,
+        protein_g: exact.protein_g,
+        carbs_g: exact.carbs_g,
+        fat_g: exact.fat_g,
+      };
       const item: ParsedMealItem = {
         item_name: exact.name,
         brand: exact.brand,
@@ -91,7 +121,12 @@ export async function lookupSgNutrition(
         source_type: exact.source_type,
         source_name: exact.source_name,
         source_url: exact.source_url,
-        confidence: exact.source_type === "estimate" ? "medium" : "high",
+        confidence: isHighCertaintyPublished ? "high" : "medium",
+        certainty_pct: certaintyPct,
+        estimate_range: normalizeEstimateRange({
+          certaintyPct,
+          mid: midMacros,
+        }),
         notes: exact.notes,
         matched_food_id: exact.id ?? null,
         matched_slug: exact.slug,
@@ -197,7 +232,16 @@ Your job:
    - Kopi = condensed milk + sugar; Kopi-O = black + sugar; Kopi-O Kosong = black, 0 sugar (~8 kcal); Kopi-C = evaporated milk + sugar; Siew Dai = less sugar (-30 to -40 kcal); Ga Dai = extra sweet (+35 kcal); Peng = iced.
    - Bubble tea: 0% sugar removes ~100-140 kcal (25-35g carbs) vs 100% sugar. Large cup is ~1.3-1.4x Regular. Pearls add ~120-150 kcal (30-35g carbs). Cheese/snow cap foam adds ~80-130 kcal.
    - Hawker tweaks: "less rice"/"half rice" (-100 to -130 kcal, -25g carbs); "chicken breast no skin" (-100 to -130 kcal fat, +5g protein); "cai png" -> split into rice + each dish if listed.
-4. Set can_cache_to_db=true ONLY when a branded/chain item was verified from LIVE WEB SEARCH RESULTS and is not already in VERIFIED SG DB CANDIDATES.
+4. Certainty & Estimate Range rules (CRITICAL):
+   - Always output "certainty_pct" (integer 0-100):
+     * 90-99: ONLY for standardized chain/packaged items with published exact official nutrition specs for the exact size/variant (e.g. McDonald's SG Filet-O-Fish, Boost Juice SG Berry Blast Medium, Subway SG 6-inch, 7-Eleven packaged item). For these, set "estimate_range": null.
+     * 55-85: Hawker dishes (Char Kway Teow, Chicken Rice, Laksa, Cai Png, Nasi Lemak, Bak Chor Mee, etc. — EVEN when HPB SG FoodID has a reference number, because stall portions/oil/gravy vary significantly!), unstandardized restaurants, custom modifications ("less rice", "no skin"), or general web estimates.
+   - Whenever certainty_pct < 90, you MUST provide "estimate_range": { "low": {...}, "high": {...} } around the default median/suggested macros:
+     * Top-level calories/protein_g/carbs_g/fat_g = Typical / Median suggested count (default).
+     * estimate_range.low = Lighter realistic version (less oil/gravy, slightly smaller/leaner hawker scoop).
+     * estimate_range.high = Generous realistic version (more oil/lard/gravy, fuller portion — safer for cutting).
+     * Make the macro deltas realistic for the specific dish (e.g., Char Kway Teow varies heavily in oil fat & noodles; Chicken Rice varies in skin fat & rice carbs).
+5. Set can_cache_to_db=true ONLY when a branded/chain item was verified from LIVE WEB SEARCH RESULTS and is not already in VERIFIED SG DB CANDIDATES.
 
 CRITICAL OUTPUT FORMAT:
 Return ONLY valid JSON matching this exact shape:
@@ -209,16 +253,21 @@ Return ONLY valid JSON matching this exact shape:
       "item_name": "Clear SG item name including key modifier",
       "brand": "Brand name or null",
       "category": "hawker" | "fast_food" | "bubble_tea" | "kopitiam" | "cafe_bakery" | "supermarket" | "protein_bowl" | "other",
-      "serving_desc": "Serving description (e.g. 1 burger 136g or 1 Large cup 660ml)",
+      "serving_desc": "Serving description (e.g. 1 burger 136g or 1 plate ~385g)",
       "quantity": 1,
-      "calories": 332,
-      "protein_g": 15.0,
-      "carbs_g": 37.0,
-      "fat_g": 14.0,
+      "calories": 744,
+      "protein_g": 22.0,
+      "carbs_g": 78.0,
+      "fat_g": 38.0,
       "source_type": "hpb_sg" | "brand_official" | "web_grounded" | "estimate",
-      "source_name": "e.g. McDonald's Singapore Nutrition Calculator",
+      "source_name": "e.g. HPB SG FoodID",
       "source_url": "Exact URL from web results or DB candidate, or null",
       "confidence": "high" | "medium" | "low",
+      "certainty_pct": 75,
+      "estimate_range": {
+        "low": { "calories": 660, "protein_g": 20.0, "carbs_g": 72.0, "fat_g": 32.0 },
+        "high": { "calories": 850, "protein_g": 24.0, "carbs_g": 86.0, "fat_g": 46.0 }
+      },
       "notes": "Brief helpful note on accuracy/assumptions or null",
       "matched_slug": "slug from candidates if anchored on one, else null",
       "can_cache_to_db": true
@@ -281,20 +330,48 @@ Return ONLY the JSON object.`;
           : "estimate"
         : item.source_type;
 
+    // Infer sensible certainty if omitted; cap hawker dishes below 90% so range selector appears
+    let certaintyPct =
+      item.certainty_pct !== undefined
+        ? Math.round(item.certainty_pct)
+        : effectiveSourceType === "brand_official" && item.category !== "hawker"
+        ? 95
+        : effectiveSourceType === "hpb_sg" || item.category === "hawker"
+        ? 75
+        : effectiveSourceType === "web_grounded"
+        ? 85
+        : 70;
+
+    if (item.category === "hawker" && certaintyPct >= 90) {
+      certaintyPct = 80;
+    }
+
+    const midMacros = {
+      calories: Math.round(item.calories),
+      protein_g: Math.round(item.protein_g * 10) / 10,
+      carbs_g: Math.round(item.carbs_g * 10) / 10,
+      fat_g: Math.round(item.fat_g * 10) / 10,
+    };
+
+    const normalizedRange = normalizeEstimateRange({
+      certaintyPct,
+      mid: midMacros,
+      candidateRange: item.estimate_range,
+    });
+
     return {
       item_name: item.item_name,
       brand: item.brand ?? matchedDb?.brand ?? null,
       category: item.category,
       serving_desc: item.serving_desc,
       quantity: item.quantity,
-      calories: Math.round(item.calories),
-      protein_g: Math.round(item.protein_g * 10) / 10,
-      carbs_g: Math.round(item.carbs_g * 10) / 10,
-      fat_g: Math.round(item.fat_g * 10) / 10,
+      ...midMacros,
       source_type: effectiveSourceType,
       source_name: item.source_name ?? matchedDb?.source_name ?? null,
       source_url: verifiedUrl,
       confidence: item.confidence,
+      certainty_pct: certaintyPct,
+      estimate_range: normalizedRange,
       notes: item.notes ?? null,
       matched_food_id: matchedDb?.id ?? null,
       matched_slug: item.matched_slug ?? null,
@@ -407,20 +484,35 @@ async function runLocalFallbackLookup(
         notes.push("Adjusted for 0% sugar");
       }
 
+      const certaintyPct =
+        best.source_type === "brand_official" &&
+        best.category !== "hawker" &&
+        notes.length === 0
+          ? 95
+          : 75;
+      const midMacros = {
+        calories: Math.round(kcal),
+        protein_g: Math.round(protein * 10) / 10,
+        carbs_g: Math.round(carbs * 10) / 10,
+        fat_g: Math.round(fat * 10) / 10,
+      };
+
       items.push({
         item_name: best.name,
         brand: best.brand,
         category: best.category,
         serving_desc: best.serving_desc,
         quantity,
-        calories: Math.round(kcal),
-        protein_g: Math.round(protein * 10) / 10,
-        carbs_g: Math.round(carbs * 10) / 10,
-        fat_g: Math.round(fat * 10) / 10,
+        ...midMacros,
         source_type: best.source_type,
         source_name: best.source_name,
         source_url: best.source_url,
         confidence: notes.length > 0 ? "medium" : "high",
+        certainty_pct: certaintyPct,
+        estimate_range: normalizeEstimateRange({
+          certaintyPct,
+          mid: midMacros,
+        }),
         notes: notes.length > 0 ? notes.join("; ") : best.notes,
         matched_food_id: best.id ?? null,
         matched_slug: best.slug,

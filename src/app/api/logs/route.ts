@@ -70,7 +70,7 @@ export async function GET(request: Request) {
       30
     );
 
-    const [profile, logs, trends] = await Promise.all([
+    const [profile, logs, recent] = await Promise.all([
       getOrCreateProfile(user.userId, {
         telegramId: user.telegramId,
         displayName: user.displayName,
@@ -90,7 +90,8 @@ export async function GET(request: Request) {
       date,
       logs,
       totals: sumMacros(logs),
-      trends,
+      trends: recent.trends,
+      weekLogs: recent.weekLogs,
     });
   } catch (err) {
     console.error("[api/logs GET] Error:", err);

@@ -8,6 +8,7 @@ import {
   setLocalWebIdentity,
   triggerHaptic,
 } from "@/lib/client-api";
+import { sanitizeNumericInput } from "@/lib/number-input";
 import type { UserProfile } from "@/types/nutrition";
 
 const PRESETS = [
@@ -136,12 +137,16 @@ export function GoalsModal({
                 Daily Calories (kcal)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 required
-                min="800"
-                max="8000"
                 value={calories}
-                onChange={(e) => setCalories(e.target.value)}
+                onChange={(e) => {
+                  const cleaned = sanitizeNumericInput(e.target.value, {
+                    allowDecimal: false,
+                  });
+                  if (cleaned !== null) setCalories(cleaned);
+                }}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold tabular-nums focus:border-teal-500 focus:outline-none"
               />
             </div>
@@ -150,12 +155,16 @@ export function GoalsModal({
                 Protein (g)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 required
-                min="20"
-                max="500"
                 value={protein}
-                onChange={(e) => setProtein(e.target.value)}
+                onChange={(e) => {
+                  const cleaned = sanitizeNumericInput(e.target.value, {
+                    allowDecimal: false,
+                  });
+                  if (cleaned !== null) setProtein(cleaned);
+                }}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold tabular-nums focus:border-teal-500 focus:outline-none"
               />
             </div>
@@ -164,12 +173,16 @@ export function GoalsModal({
                 Carbs (g)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 required
-                min="0"
-                max="1000"
                 value={carbs}
-                onChange={(e) => setCarbs(e.target.value)}
+                onChange={(e) => {
+                  const cleaned = sanitizeNumericInput(e.target.value, {
+                    allowDecimal: false,
+                  });
+                  if (cleaned !== null) setCarbs(cleaned);
+                }}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold tabular-nums focus:border-teal-500 focus:outline-none"
               />
             </div>
@@ -178,12 +191,16 @@ export function GoalsModal({
                 Fat (g)
               </label>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 required
-                min="10"
-                max="300"
                 value={fat}
-                onChange={(e) => setFat(e.target.value)}
+                onChange={(e) => {
+                  const cleaned = sanitizeNumericInput(e.target.value, {
+                    allowDecimal: false,
+                  });
+                  if (cleaned !== null) setFat(cleaned);
+                }}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold tabular-nums focus:border-teal-500 focus:outline-none"
               />
             </div>

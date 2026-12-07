@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test": "npx tsx --test tests/*.test.ts",
     "db:seed": "npx tsx scripts/seed-supabase.ts",
     "telegram:setup": "npx tsx scripts/setup-telegram.ts"
   },

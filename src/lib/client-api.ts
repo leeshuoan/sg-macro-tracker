@@ -136,6 +136,7 @@ export interface DashboardResponse {
   logs: MealLog[];
   totals: MacroTotals;
   trends: DailyTrendPoint[];
+  weekLogs: MealLog[];
 }
 
 export const clientApi = {
@@ -161,6 +162,25 @@ export const clientApi = {
   }) =>
     apiJson<{ saved: MealLog[]; totals: MacroTotals }>("/api/logs", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateLog: (
+    id: string,
+    payload: {
+      item_name?: string;
+      serving_desc?: string;
+      meal_type?: MealType;
+      logged_date?: string;
+      quantity?: number;
+      calories?: number;
+      protein_g?: number;
+      carbs_g?: number;
+      fat_g?: number;
+    }
+  ) =>
+    apiJson<{ log: MealLog }>(`/api/logs/${encodeURIComponent(id)}`, {
+      method: "PATCH",
       body: JSON.stringify(payload),
     }),
 

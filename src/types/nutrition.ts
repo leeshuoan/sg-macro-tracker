@@ -44,6 +44,12 @@ export interface GroundingSource {
   url: string;
 }
 
+export interface EstimateRange {
+  low: MacroTotals;
+  mid: MacroTotals;
+  high: MacroTotals;
+}
+
 export interface ParsedMealItem {
   item_name: string;
   brand: string | null;
@@ -58,6 +64,8 @@ export interface ParsedMealItem {
   source_name: string | null;
   source_url: string | null;
   confidence: ConfidenceLevel;
+  certainty_pct?: number; // 0-100; >= 90 hides range picker
+  estimate_range?: EstimateRange | null;
   notes: string | null;
   matched_food_id?: string | null;
   matched_slug?: string | null;

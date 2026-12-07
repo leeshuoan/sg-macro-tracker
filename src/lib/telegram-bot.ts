@@ -84,6 +84,13 @@ export function formatLookupMessageHtml(result: NutritionLookupResult): string {
     lines.push(
       `  <b>${item.calories} kcal</b> | P ${item.protein_g}g · C ${item.carbs_g}g · F ${item.fat_g}g`
     );
+    if (item.estimate_range) {
+      lines.push(
+        `  📊 Range: ${item.estimate_range.low.calories}–${item.estimate_range.high.calories} kcal (Lighter / Generous${
+          item.certainty_pct ? ` · ~${item.certainty_pct}% certainty` : ""
+        })`
+      );
+    }
     const badge = sourceBadge(item.source_type);
     if (item.source_url) {
       lines.push(

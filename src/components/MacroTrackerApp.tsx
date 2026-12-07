@@ -11,11 +11,13 @@ import {
   Flame,
   Loader2,
   Lock,
+  Pencil,
   RotateCcw,
   Settings,
   Trash2,
   Utensils,
 } from "lucide-react";
+import { EditMealLogModal } from "@/components/EditMealLogModal";
 import { FoodLibraryTab } from "@/components/FoodLibraryTab";
 import { GoalsModal } from "@/components/GoalsModal";
 import { MacroSummaryCard } from "@/components/MacroSummaryCard";
@@ -43,6 +45,7 @@ export function MacroTrackerApp() {
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [editingLog, setEditingLog] = useState<MealLog | null>(null);
   const [showGoals, setShowGoals] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [isTelegram, setIsTelegram] = useState(false);
@@ -329,6 +332,18 @@ export function MacroTrackerApp() {
                         <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => {
+                              triggerHaptic("light");
+                              setEditingLog(log);
+                            }}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
+                            title="Edit meal"
+                            aria-label={`Edit ${log.item_name}`}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleRelog(log)}
                             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-teal-700"
                             title="Log again"
@@ -367,11 +382,18 @@ export function MacroTrackerApp() {
         ) : (
           <TrendsTab
             trends={dashboard.trends}
+            weekLogs={dashboard.weekLogs ?? []}
             profile={dashboard.profile}
+            deletingId={deletingId}
             onSelectDate={(date) => {
               setSelectedDate(date);
               setActiveTab("today");
             }}
+            onEditLog={(log) => {
+              triggerHaptic("light");
+              setEditingLog(log);
+            }}
+            onDeleteLog={handleDeleteLog}
           />
         )}
       </main>
@@ -416,6 +438,18 @@ export function MacroTrackerApp() {
           })}
         </div>
       </nav>
+
+      {/* Edit Logged Meal Modal */}
+      {editingLog && (
+        <EditMealLogModal
+          log={editingLog}
+          onClose={() => setEditingLog(null)}
+          onSaved={async (updated) => {
+            await loadDashboard(selectedDate);
+            showToast(`Updated ${updated.item_name} (${updated.calories} kcal)`);
+          }}
+        />
+      )}
 
       {/* Goals Settings Modal */}
       {showGoals && dashboard && (

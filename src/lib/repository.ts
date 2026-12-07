@@ -317,40 +317,52 @@ export async function getMealLogsByDate(
   return (data ?? []).map(normalizeMealLogRow);
 }
 
+export async function getMealLogsByDateRange(
+  userId: string,
+  startDate: string,
+  endDate: string
+): Promise<MealLog[]> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    return store.logs
+      .filter(
+        (l) =>
+          l.user_id === userId &&
+          l.logged_date >= startDate &&
+          l.logged_date <= endDate
+      )
+      .sort((a, b) => {
+        const d = b.logged_date.localeCompare(a.logged_date);
+        return d !== 0 ? d : b.created_at.localeCompare(a.created_at);
+      });
+  }
+
+  const { data, error } = await supabase
+    .from("meal_logs")
+    .select("*")
+    .eq("user_id", userId)
+    .gte("logged_date", startDate)
+    .lte("logged_date", endDate)
+    .order("logged_date", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    throw new Error(`Failed to fetch meal logs: ${error.message}`);
+  }
+  return (data ?? []).map(normalizeMealLogRow);
+}
+
 export async function getRecentTrends(
   userId: string,
   days = 7,
   endDate: string = getSgToday()
-): Promise<DailyTrendPoint[]> {
+): Promise<{ trends: DailyTrendPoint[]; weekLogs: MealLog[] }> {
   const dates = getLastNDaysSg(days, endDate);
   const startDate = dates[0];
+  const logs = await getMealLogsByDateRange(userId, startDate, endDate);
 
-  const supabase = getSupabaseAdmin();
-  let logs: MealLog[] = [];
-
-  if (!supabase) {
-    const store = getLocalStore();
-    logs = store.logs.filter(
-      (l) =>
-        l.user_id === userId &&
-        l.logged_date >= startDate &&
-        l.logged_date <= endDate
-    );
-  } else {
-    const { data, error } = await supabase
-      .from("meal_logs")
-      .select("*")
-      .eq("user_id", userId)
-      .gte("logged_date", startDate)
-      .lte("logged_date", endDate);
-
-    if (error) {
-      throw new Error(`Failed to fetch trend logs: ${error.message}`);
-    }
-    logs = (data ?? []).map(normalizeMealLogRow);
-  }
-
-  return dates.map((date) => {
+  const trends = dates.map((date) => {
     const dayLogs = logs.filter((l) => l.logged_date === date);
     const totals = sumMacros(dayLogs);
     return {
@@ -360,6 +372,8 @@ export async function getRecentTrends(
       count: dayLogs.length,
     };
   });
+
+  return { trends, weekLogs: logs };
 }
 
 export async function insertMealLogs(params: {
@@ -463,6 +477,68 @@ export async function insertMealLogs(params: {
     throw new Error(`Failed to save meal logs: ${error.message}`);
   }
   return (data ?? []).map(normalizeMealLogRow);
+}
+
+export interface MealLogUpdateInput {
+  item_name?: string;
+  serving_desc?: string;
+  meal_type?: MealType;
+  logged_date?: string;
+  quantity?: number;
+  calories?: number;
+  protein_g?: number;
+  carbs_g?: number;
+  fat_g?: number;
+}
+
+export async function updateMealLog(
+  userId: string,
+  logId: string,
+  updates: MealLogUpdateInput
+): Promise<MealLog | null> {
+  const patch: Record<string, unknown> = {};
+  if (updates.item_name !== undefined) patch.item_name = updates.item_name.trim();
+  if (updates.serving_desc !== undefined)
+    patch.serving_desc = updates.serving_desc.trim();
+  if (updates.meal_type !== undefined) patch.meal_type = updates.meal_type;
+  if (updates.logged_date !== undefined) patch.logged_date = updates.logged_date;
+  if (updates.quantity !== undefined)
+    patch.quantity = Math.round(updates.quantity * 100) / 100;
+  if (updates.calories !== undefined) patch.calories = Math.round(updates.calories);
+  if (updates.protein_g !== undefined)
+    patch.protein_g = Math.round(updates.protein_g * 10) / 10;
+  if (updates.carbs_g !== undefined)
+    patch.carbs_g = Math.round(updates.carbs_g * 10) / 10;
+  if (updates.fat_g !== undefined)
+    patch.fat_g = Math.round(updates.fat_g * 10) / 10;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const idx = store.logs.findIndex(
+      (l) => l.id === logId && l.user_id === userId
+    );
+    if (idx === -1) return null;
+    const updated: MealLog = {
+      ...store.logs[idx],
+      ...(patch as Partial<MealLog>),
+    };
+    store.logs[idx] = updated;
+    return updated;
+  }
+
+  const { data, error } = await supabase
+    .from("meal_logs")
+    .update(patch)
+    .eq("id", logId)
+    .eq("user_id", userId)
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update meal log: ${error.message}`);
+  }
+  return data ? normalizeMealLogRow(data) : null;
 }
 
 export async function deleteMealLog(

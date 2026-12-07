@@ -38,11 +38,14 @@ CREATE TABLE IF NOT EXISTS public.sg_foods (
   source_name TEXT,
   source_url TEXT,
   notes TEXT,
+  owner_user_id TEXT REFERENCES public.user_profiles(user_id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Fast search indexes for SG food lookups (handles Singlish & brand queries)
+CREATE INDEX IF NOT EXISTS idx_sg_foods_owner
+  ON public.sg_foods (owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_sg_foods_name_trgm
   ON public.sg_foods USING gin (name gin_trgm_ops);
 
@@ -129,9 +132,9 @@ ALTER TABLE public.sg_foods ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.meal_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_bot_logs ENABLE ROW LEVEL SECURITY;
 
--- Allow read-only public access to the shared SG food catalog if using anon key
+-- Allow read-only public access ONLY to shared SG Food Repo entries (never private user foods)
 DROP POLICY IF EXISTS "Public read sg_foods" ON public.sg_foods;
 CREATE POLICY "Public read sg_foods"
   ON public.sg_foods
   FOR SELECT
-  USING (true);
+  USING (owner_user_id IS NULL);

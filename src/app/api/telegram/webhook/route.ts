@@ -279,7 +279,7 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
     action: "typing",
   });
 
-  const lookup = await lookupSgNutrition(text);
+  const lookup = await lookupSgNutrition(text, { userId });
   const pendingId = await createPendingBotLog({
     userId,
     chatId,

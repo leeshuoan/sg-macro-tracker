@@ -550,7 +550,7 @@ export function NaturalLanguageLogger({
               onChange={(e) => setSaveCustomToCatalog(e.target.checked)}
               className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
             />
-            Also save to SG Food DB for 1-tap logging later
+            Also save to My Saved Foods (private) for 1-tap logging later
           </label>
 
           {error && (
@@ -917,7 +917,7 @@ export function NaturalLanguageLogger({
                   onChange={(e) => setCacheVerifiedToDb(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
                 />
-                Save newly verified SG web item(s) to food catalog for faster future lookups
+                Save newly verified item(s) to My Saved Foods (private) for faster future lookups
               </label>
             )}
 

@@ -411,7 +411,7 @@ export function MacroTrackerApp() {
           {(
             [
               { id: "today", label: "Today", icon: Utensils },
-              { id: "foods", label: "SG Food DB", icon: BookOpen },
+              { id: "foods", label: "Food DB", icon: BookOpen },
               { id: "trends", label: "7-Day Trends", icon: BarChart3 },
             ] as const
           ).map((tab) => {

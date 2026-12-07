@@ -1,6 +1,7 @@
 import type {
   DailyTrendPoint,
   FoodCategory,
+  FoodScope,
   MacroTotals,
   MealLog,
   MealType,
@@ -201,12 +202,23 @@ export const clientApi = {
       body: JSON.stringify(payload),
     }),
 
-  searchFoods: (q = "", category: FoodCategory | "all" = "all") => {
+  searchFoods: (
+    q = "",
+    category: FoodCategory | "all" = "all",
+    scope: FoodScope = "sg"
+  ) => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     if (category !== "all") params.set("category", category);
+    params.set("scope", scope);
     return apiJson<{ foods: SgFood[] }>(`/api/foods?${params.toString()}`);
   },
+
+  deleteSavedFood: (id: string) =>
+    apiJson<{ deleted: boolean; id: string }>(
+      `/api/foods/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
 
   createFood: (payload: {
     name: string;

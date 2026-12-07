@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { listSgFoods, slugifyFood, upsertSgFood } from "@/lib/repository";
 import { authenticateApiRequest } from "@/lib/telegram-auth";
-import type { FoodCategory } from "@/types/nutrition";
+import type { FoodCategory, FoodScope } from "@/types/nutrition";
 
 const CreateFoodSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -37,19 +37,29 @@ export async function GET(request: Request) {
   try {
     const auth = authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q") ?? "";
     const category = (searchParams.get("category") ?? "all") as
       | FoodCategory
       | "all";
+    const rawScope = searchParams.get("scope") ?? "all";
+    const scope: FoodScope =
+      rawScope === "mine" || rawScope === "sg" ? rawScope : "all";
     const limit = Math.min(Number(searchParams.get("limit") ?? "60") || 60, 120);
 
-    const foods = await listSgFoods({ query: q, category, limit });
+    const foods = await listSgFoods({
+      query: q,
+      category,
+      limit,
+      userId: user.userId,
+      scope,
+    });
     return NextResponse.json({ foods });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load SG foods" },
+      { error: err instanceof Error ? err.message : "Failed to load foods" },
       { status: 500 }
     );
   }
@@ -59,6 +69,7 @@ export async function POST(request: Request) {
   try {
     const auth = authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const body = await request.json();
     const parsed = CreateFoodSchema.safeParse(body);
@@ -70,7 +81,7 @@ export async function POST(request: Request) {
     }
 
     const d = parsed.data;
-    const slug = slugifyFood(`${d.brand ?? "sg"}-${d.name}-${d.serving_desc}`);
+    const slug = slugifyFood(`${d.brand ?? "custom"}-${d.name}-${d.serving_desc}`);
     const saved = await upsertSgFood({
       slug,
       name: d.name,
@@ -88,6 +99,7 @@ export async function POST(request: Request) {
       source_name: d.source_name || null,
       source_url: d.source_url || null,
       notes: d.notes || null,
+      owner_user_id: user.userId,
     });
 
     return NextResponse.json({ food: saved }, { status: 201 });

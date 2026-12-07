@@ -85,11 +85,16 @@ const MODIFIER_REGEX =
  */
 export async function lookupSgNutrition(
   rawQuery: string,
-  options?: { forceWebSearch?: boolean }
+  options?: { forceWebSearch?: boolean; userId?: string | null }
 ): Promise<NutritionLookupResult> {
   const query = rawQuery.trim();
   const defaultMealType = suggestMealTypeBySgHour();
-  const candidates = await listSgFoods({ query, limit: 8 });
+  const candidates = await listSgFoods({
+    query,
+    limit: 8,
+    userId: options?.userId ?? null,
+    scope: "all",
+  });
 
   // Tier 1 Fast Path: Exact unmodified single-item hit for published high-certainty brand specs
   // (Hawker / HPB / estimate dishes route through Gemini when configured to generate dish-specific Lighter/Typical/Generous ranges)

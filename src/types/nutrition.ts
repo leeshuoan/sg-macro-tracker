@@ -21,6 +21,8 @@ export type MealType = "breakfast" | "lunch" | "dinner" | "snack" | "drink";
 
 export type LoggedVia = "telegram_bot" | "mini_app" | "web";
 
+export type FoodScope = "all" | "sg" | "mine";
+
 export interface SgFood {
   id?: string;
   slug: string;
@@ -37,6 +39,7 @@ export interface SgFood {
   source_name: string | null;
   source_url: string | null;
   notes: string | null;
+  owner_user_id?: string | null;
 }
 
 export interface GroundingSource {

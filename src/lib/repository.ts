@@ -9,6 +9,7 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 import type {
   DailyTrendPoint,
   FoodCategory,
+  FoodScope,
   LoggedVia,
   MacroTotals,
   MealLog,
@@ -51,6 +52,7 @@ function getLocalStore(): LocalMemoryStore {
       profiles: new Map(),
       foods: SG_FOODS_SEED.map((f) => ({
         ...f,
+        owner_user_id: null,
         id: f.id ?? crypto.randomUUID(),
       })),
       logs: [],
@@ -178,15 +180,29 @@ export async function listSgFoods(options?: {
   query?: string;
   category?: FoodCategory | "all";
   limit?: number;
+  userId?: string | null;
+  scope?: FoodScope;
 }): Promise<SgFood[]> {
   const limit = options?.limit ?? 60;
   const query = options?.query?.trim().toLowerCase() ?? "";
-  const category = options?.category && options.category !== "all" ? options.category : null;
+  const category =
+    options?.category && options.category !== "all" ? options.category : null;
+  const scope: FoodScope = options?.scope ?? "all";
+  const userId = options?.userId ?? null;
+
+  if (scope === "mine" && !userId) {
+    return [];
+  }
 
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     const store = getLocalStore();
-    let results = store.foods;
+    let results = store.foods.filter((f) => {
+      const owner = f.owner_user_id ?? null;
+      if (scope === "sg") return owner === null;
+      if (scope === "mine") return owner === userId;
+      return owner === null || (userId !== null && owner === userId);
+    });
     if (category) {
       results = results.filter((f) => f.category === category);
     }
@@ -200,21 +216,45 @@ export async function listSgFoods(options?: {
     .from("sg_foods")
     .select("*")
     .order("updated_at", { ascending: false })
-    .limit(200);
+    .limit(250);
 
   if (category) {
     qb = qb.eq("category", category);
   }
 
+  if (scope === "sg") {
+    qb = qb.is("owner_user_id", null);
+  } else if (scope === "mine" && userId) {
+    qb = qb.eq("owner_user_id", userId);
+  } else if (userId) {
+    qb = qb.or(`owner_user_id.is.null,owner_user_id.eq.${userId}`);
+  } else {
+    qb = qb.is("owner_user_id", null);
+  }
+
   const { data, error } = await qb;
   if (error) {
+    // Graceful fallback if 002_sg_foods_owner_user_id.sql hasn't been applied yet
+    if (/owner_user_id/i.test(error.message)) {
+      if (scope === "mine") return [];
+      let fallbackQb = supabase
+        .from("sg_foods")
+        .select("*")
+        .order("updated_at", { ascending: false })
+        .limit(200);
+      if (category) fallbackQb = fallbackQb.eq("category", category);
+      const { data: fbData, error: fbErr } = await fallbackQb;
+      if (fbErr) throw new Error(`Failed to load foods: ${fbErr.message}`);
+      let fbFoods = (fbData ?? []) as SgFood[];
+      if (query) fbFoods = scoreAndFilterFoods(fbFoods, query);
+      return fbFoods.slice(0, limit);
+    }
     throw new Error(`Failed to load SG foods: ${error.message}`);
   }
 
   let foods = (data ?? []) as SgFood[];
-  if (foods.length === 0 && !category) {
-    // If table is created but not yet seeded, surface the built-in seed catalog
-    foods = SG_FOODS_SEED;
+  if (foods.length === 0 && !category && scope !== "mine") {
+    foods = SG_FOODS_SEED.map((f) => ({ ...f, owner_user_id: null }));
   }
 
   if (query) {
@@ -264,12 +304,22 @@ export function scoreAndFilterFoods(foods: SgFood[], rawQuery: string): SgFood[]
 }
 
 export async function upsertSgFood(food: Omit<SgFood, "id">): Promise<SgFood> {
+  const ownerId = food.owner_user_id ?? null;
+  const scopedSlug = ownerId
+    ? slugifyFood(`u-${ownerId}-${food.slug}`)
+    : food.slug;
+  const payload: Omit<SgFood, "id"> = {
+    ...food,
+    slug: scopedSlug,
+    owner_user_id: ownerId,
+  };
+
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     const store = getLocalStore();
-    const idx = store.foods.findIndex((f) => f.slug === food.slug);
+    const idx = store.foods.findIndex((f) => f.slug === payload.slug);
     const record: SgFood = {
-      ...food,
+      ...payload,
       id: idx >= 0 ? store.foods[idx].id : crypto.randomUUID(),
     };
     if (idx >= 0) {
@@ -280,16 +330,46 @@ export async function upsertSgFood(food: Omit<SgFood, "id">): Promise<SgFood> {
     return record;
   }
 
+  if (ownerId) {
+    await getOrCreateProfile(ownerId);
+  }
+
   const { data, error } = await supabase
     .from("sg_foods")
-    .upsert(food, { onConflict: "slug" })
+    .upsert(payload, { onConflict: "slug" })
     .select("*")
     .single();
 
   if (error) {
-    throw new Error(`Failed to save SG food: ${error.message}`);
+    throw new Error(`Failed to save food: ${error.message}`);
   }
   return data as SgFood;
+}
+
+export async function deleteUserSgFood(
+  userId: string,
+  foodId: string
+): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const before = store.foods.length;
+    store.foods = store.foods.filter(
+      (f) => !(f.id === foodId && f.owner_user_id === userId)
+    );
+    return store.foods.length < before;
+  }
+
+  const { error, count } = await supabase
+    .from("sg_foods")
+    .delete({ count: "exact" })
+    .eq("id", foodId)
+    .eq("owner_user_id", userId);
+
+  if (error) {
+    throw new Error(`Failed to delete saved food: ${error.message}`);
+  }
+  return (count ?? 0) > 0;
 }
 
 export async function getMealLogsByDate(
@@ -425,6 +505,7 @@ export async function insertMealLogs(params: {
             source_name: item.source_name,
             source_url: item.source_url,
             notes: item.notes,
+            owner_user_id: params.userId,
           });
           if (saved.id) cachedIds.set(i, saved.id);
         } catch {

@@ -24,6 +24,7 @@ export async function POST(request: Request) {
 
     const result = await lookupSgNutrition(parsed.data.query, {
       forceWebSearch: parsed.data.forceWebSearch,
+      userId: auth.user.userId,
     });
     return NextResponse.json(result);
   } catch (err) {

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { formatSgDateLabel, getSgToday } from "@/lib/date-sg";
+import { formatSgDateLabel, getSgToday, suggestMealTypeBySgHour } from "@/lib/date-sg";
+import { parseManualLogCommand } from "@/lib/number-input";
 import { lookupSgNutrition } from "@/lib/nutrition-engine";
 import {
   createPendingBotLog,
@@ -123,7 +124,7 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
   if (text.startsWith("/start") || text.startsWith("/help")) {
     const welcome = [
       `<b>🇸🇬 Welcome to MakanMacros SG!</b>\n`,
-      `Just text me what you ate or drank in natural language (Singlish welcome), and I'll look up Singapore nutrition sources and log your calories, protein, carbs & fat.\n`,
+      `Just text me what you ate or drank (Singlish welcome!), and I'll look up Singapore nutrition info and log your calories, protein, carbs & fat.\n`,
       `<b>Try sending:</b>`,
       `• <code>filet o fish ala carte + iced milo small</code>`,
       `• <code>large chagee bo ya jue xian 30% sugar</code>`,
@@ -131,12 +132,84 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
       `• <code>kopi c siew dai + 2 soft boiled eggs</code>\n`,
       `<b>Commands:</b>`,
       `/today — Today's calories & macro progress`,
+      `/log — Quick manual entry (no web lookup): <code>/log Protein Oats 420 35 45 10</code>`,
       `/goals — View or update targets (e.g. <code>/goals 2100 150 220 65</code>)`,
     ].join("\n");
 
     await telegramApi("sendMessage", {
       chat_id: chatId,
       text: welcome,
+      parse_mode: "HTML",
+      reply_markup: miniAppBtn
+        ? { inline_keyboard: [[miniAppBtn]] }
+        : undefined,
+    });
+    return;
+  }
+
+  // /log <name> <kcal> [protein] [carbs] [fat] — direct custom meal logging (no web lookup)
+  if (text.startsWith("/log")) {
+    const parsed = parseManualLogCommand(text);
+    if (!parsed) {
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: [
+          `<b>✏️ Log a Custom Meal (No Web Lookup)</b>`,
+          `Format:\n<code>/log &lt;name&gt; &lt;kcal&gt; [protein] [carbs] [fat]</code>\n`,
+          `Examples:`,
+          `• <code>/log Protein Oats 420 35 45 10</code>`,
+          `• <code>/log Homemade Chicken Salad 350</code>`,
+        ].join("\n"),
+        parse_mode: "HTML",
+      });
+      return;
+    }
+
+    const today = getSgToday();
+    await insertMealLogs({
+      userId,
+      loggedDate: today,
+      mealType: suggestMealTypeBySgHour(),
+      rawQuery: parsed.item_name,
+      loggedVia: "telegram_bot",
+      cacheVerifiedToDb: false,
+      items: [
+        {
+          item_name: parsed.item_name,
+          brand: null,
+          category: "other",
+          serving_desc: "1 serving",
+          quantity: 1,
+          calories: parsed.calories,
+          protein_g: parsed.protein_g,
+          carbs_g: parsed.carbs_g,
+          fat_g: parsed.fat_g,
+          source_type: "user_verified",
+          source_name: "Custom Meal",
+          source_url: null,
+          confidence: "high",
+          notes: null,
+        },
+      ],
+      profileDefaults: {
+        telegramId: from.id,
+        displayName,
+      },
+    });
+
+    const todayLogs = await getMealLogsByDate(userId, today);
+    const dayTotals = sumMacros(todayLogs);
+    const remaining = profile.daily_calories - dayTotals.calories;
+
+    await telegramApi("sendMessage", {
+      chat_id: chatId,
+      text: [
+        `✅ <b>Logged custom meal!</b>`,
+        `<b>${escapeHtml(parsed.item_name)}</b> — +${parsed.calories} kcal (P ${parsed.protein_g}g · C ${parsed.carbs_g}g · F ${parsed.fat_g}g)\n`,
+        `<b>Today's Total:</b> ${dayTotals.calories} / ${profile.daily_calories} kcal (${
+          remaining >= 0 ? `${remaining} left` : `${Math.abs(remaining)} over`
+        })`,
+      ].join("\n"),
       parse_mode: "HTML",
       reply_markup: miniAppBtn
         ? { inline_keyboard: [[miniAppBtn]] }

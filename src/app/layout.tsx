@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "MakanMacros SG — Singapore Calorie & Macro Tracker",
   description:
-    "Natural-language Singapore calorie & macro tracker with live web-grounded SG nutrition sources. Works as a Telegram Mini App and standalone web app.",
+    "Singapore calorie & macro tracker with SG nutrition lookup and custom meal logging. Works as a Telegram Mini App and web app.",
 };
 
 export const viewport: Viewport = {

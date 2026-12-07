@@ -44,8 +44,9 @@ async function main() {
     commands: [
       { command: "start", description: "Start & open MakanMacros SG" },
       { command: "today", description: "View today's calories & macros (SGT)" },
+      { command: "log", description: "Log a custom meal manually (no web lookup)" },
       { command: "goals", description: "View or set daily macro targets" },
-      { command: "help", description: "Examples of SG natural language logging" },
+      { command: "help", description: "How to log meals and commands" },
     ],
   });
 

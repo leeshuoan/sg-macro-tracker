@@ -162,3 +162,55 @@ export function normalizeEstimateRange(params: {
     high: validHigh,
   };
 }
+
+export interface ParsedManualCommand {
+  item_name: string;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+}
+
+/**
+ * Parses `/log <name> <kcal> [protein] [carbs] [fat]` for instant manual logging
+ * without AI or web lookup. Supports multi-word meal names.
+ *
+ * Examples:
+ * - `/log Protein Oats 420 35 45 10`
+ * - `/log Homemade Chicken Salad 350`
+ */
+export function parseManualLogCommand(text: string): ParsedManualCommand | null {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^\/log(?:@\w+)?\s+(.+)$/i);
+  if (!match) return null;
+
+  const body = match[1].trim();
+  // Match either 4 trailing numbers (kcal P C F) or 1 trailing number (kcal only)
+  const fourNums = body.match(
+    /^(.+?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/
+  );
+  if (fourNums) {
+    const [, name, kcal, p, c, f] = fourNums;
+    return {
+      item_name: name.trim(),
+      calories: Math.round(Number(kcal)),
+      protein_g: Math.round(Number(p) * 10) / 10,
+      carbs_g: Math.round(Number(c) * 10) / 10,
+      fat_g: Math.round(Number(f) * 10) / 10,
+    };
+  }
+
+  const oneNum = body.match(/^(.+?)\s+(\d+(?:\.\d+)?)$/);
+  if (oneNum) {
+    const [, name, kcal] = oneNum;
+    return {
+      item_name: name.trim(),
+      calories: Math.round(Number(kcal)),
+      protein_g: 0,
+      carbs_g: 0,
+      fat_g: 0,
+    };
+  }
+
+  return null;
+}

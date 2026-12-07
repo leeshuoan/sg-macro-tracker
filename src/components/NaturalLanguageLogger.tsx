@@ -7,6 +7,7 @@ import {
   Globe,
   Loader2,
   Minus,
+  PenLine,
   Plus,
   Search,
   Sparkles,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { NumericInput } from "@/components/NumericInput";
 import { clientApi, triggerHaptic } from "@/lib/client-api";
+import { suggestMealTypeBySgHour } from "@/lib/date-sg";
 import {
   computeBasePerUnit,
   formatCleanNumber,
@@ -110,6 +112,7 @@ export function NaturalLanguageLogger({
   selectedDate,
   onLogged,
 }: NaturalLanguageLoggerProps) {
+  const [mode, setMode] = useState<"lookup" | "custom">("lookup");
   const [query, setQuery] = useState("");
   const [forceWebSearch, setForceWebSearch] = useState(false);
   const [isLookingUp, setIsLookingUp] = useState(false);
@@ -118,8 +121,23 @@ export function NaturalLanguageLogger({
 
   const [result, setResult] = useState<NutritionLookupResult | null>(null);
   const [draftRows, setDraftRows] = useState<DraftRow[]>([]);
-  const [mealType, setMealType] = useState<MealType>("lunch");
+  const [mealType, setMealType] = useState<MealType>(() =>
+    suggestMealTypeBySgHour()
+  );
   const [cacheVerifiedToDb, setCacheVerifiedToDb] = useState(true);
+
+  // Custom meal (manual entry, zero web lookup) state
+  const [customName, setCustomName] = useState("");
+  const [customServing, setCustomServing] = useState("1 serving");
+  const [customCalories, setCustomCalories] = useState(0);
+  const [customProtein, setCustomProtein] = useState(0);
+  const [customCarbs, setCustomCarbs] = useState(0);
+  const [customFat, setCustomFat] = useState(0);
+  const [customMealType, setCustomMealType] = useState<MealType>(() =>
+    suggestMealTypeBySgHour()
+  );
+  const [saveCustomToCatalog, setSaveCustomToCatalog] = useState(false);
+  const [customKey, setCustomKey] = useState(0);
 
   const draftItems = draftRows.map((r) => r.item);
 
@@ -287,6 +305,85 @@ export function NaturalLanguageLogger({
     }
   }
 
+  async function handleSaveCustomMeal(e: React.FormEvent) {
+    e.preventDefault();
+    const name = customName.trim();
+    if (!name) {
+      setError("Please enter a meal or food name.");
+      return;
+    }
+
+    setIsSaving(true);
+    setError(null);
+    triggerHaptic("light");
+
+    try {
+      const serving = customServing.trim() || "1 serving";
+      const kcal = Math.round(customCalories);
+      const p = Math.round(customProtein * 10) / 10;
+      const c = Math.round(customCarbs * 10) / 10;
+      const f = Math.round(customFat * 10) / 10;
+
+      let matchedFoodId: string | null = null;
+      if (saveCustomToCatalog) {
+        const created = await clientApi.createFood({
+          name,
+          brand: null,
+          category: customMealType === "drink" ? "other" : "other",
+          serving_desc: serving,
+          calories: kcal,
+          protein_g: p,
+          carbs_g: c,
+          fat_g: f,
+          source_name: "Custom Meal",
+        });
+        matchedFoodId = created.food.id ?? null;
+      }
+
+      await clientApi.saveLogs({
+        logged_date: selectedDate,
+        meal_type: customMealType,
+        raw_query: name,
+        cache_verified_to_db: false,
+        items: [
+          {
+            item_name: name,
+            brand: null,
+            category: "other",
+            serving_desc: serving,
+            quantity: 1,
+            calories: kcal,
+            protein_g: p,
+            carbs_g: c,
+            fat_g: f,
+            source_type: "user_verified",
+            source_name: "Custom Meal",
+            source_url: null,
+            confidence: "high",
+            notes: null,
+            matched_food_id: matchedFoodId,
+          },
+        ],
+      });
+
+      triggerHaptic("success");
+      setCustomName("");
+      setCustomServing("1 serving");
+      setCustomCalories(0);
+      setCustomProtein(0);
+      setCustomCarbs(0);
+      setCustomFat(0);
+      setSaveCustomToCatalog(false);
+      setCustomKey((k) => k + 1);
+      onLogged(`Saved ${name} (+${kcal} kcal)`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save custom meal");
+      triggerHaptic("error");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
   const draftTotals = draftItems.reduce(
     (acc, i) => ({
       calories: acc.calories + i.calories,
@@ -299,22 +396,184 @@ export function NaturalLanguageLogger({
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-          <Sparkles className="h-4 w-4 text-teal-600" />
-          Ask & Log (SG Natural Language)
-        </h2>
-        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-500">
-          <input
-            type="checkbox"
-            checked={forceWebSearch}
-            onChange={(e) => setForceWebSearch(e.target.checked)}
-            className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-          />
-          Force web lookup
-        </label>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMode("lookup");
+              setError(null);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition ${
+              mode === "lookup"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-teal-600" />
+            Search & Log
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("custom");
+              setError(null);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition ${
+              mode === "custom"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <PenLine className="h-3.5 w-3.5 text-teal-600" />
+            Custom Meal
+          </button>
+        </div>
+
+        {mode === "lookup" && (
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-500">
+            <input
+              type="checkbox"
+              checked={forceWebSearch}
+              onChange={(e) => setForceWebSearch(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+            />
+            Force web lookup
+          </label>
+        )}
       </div>
 
+      {mode === "custom" ? (
+        <form
+          key={customKey}
+          onSubmit={handleSaveCustomMeal}
+          className="space-y-3"
+        >
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input
+              type="text"
+              required
+              value={customName}
+              onChange={(e) => setCustomName(e.target.value)}
+              placeholder="Meal name (e.g. Home chicken & broccoli)"
+              className="sm:col-span-2 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="text"
+              value={customServing}
+              onChange={(e) => setCustomServing(e.target.value)}
+              placeholder="Serving (e.g. 1 bowl)"
+              className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-4 gap-2">
+            <label className="block">
+              <span className="block text-[10px] font-medium text-slate-500">
+                Kcal*
+              </span>
+              <NumericInput
+                value={customCalories}
+                onChange={setCustomCalories}
+                allowDecimal={false}
+                maxDecimals={0}
+                max={15000}
+                ariaLabel="Custom meal calories"
+                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-[10px] font-medium text-emerald-700">
+                Protein (g)
+              </span>
+              <NumericInput
+                value={customProtein}
+                onChange={setCustomProtein}
+                allowDecimal={true}
+                maxDecimals={1}
+                max={1000}
+                ariaLabel="Custom meal protein"
+                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-[10px] font-medium text-amber-700">
+                Carbs (g)
+              </span>
+              <NumericInput
+                value={customCarbs}
+                onChange={setCustomCarbs}
+                allowDecimal={true}
+                maxDecimals={1}
+                max={2000}
+                ariaLabel="Custom meal carbs"
+                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-[10px] font-medium text-rose-700">
+                Fat (g)
+              </span>
+              <NumericInput
+                value={customFat}
+                onChange={setCustomFat}
+                allowDecimal={true}
+                maxDecimals={1}
+                max={1000}
+                ariaLabel="Custom meal fat"
+                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {MEAL_TYPES.map((mt) => (
+              <button
+                key={mt.value}
+                type="button"
+                onClick={() => setCustomMealType(mt.value)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                  customMealType === mt.value
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {mt.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={saveCustomToCatalog}
+              onChange={(e) => setSaveCustomToCatalog(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
+            />
+            Also save to SG Food DB for 1-tap logging later
+          </label>
+
+          {error && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={isSaving || !customName.trim()}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isSaving ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Check className="h-4 w-4" />
+            )}
+            Log Custom Meal (+{Math.round(customCalories)} kcal)
+          </button>
+        </form>
+      ) : (
+      <>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -679,6 +938,8 @@ export function NaturalLanguageLogger({
             </button>
           </div>
         </div>
+      )}
+      </>
       )}
     </section>
   );

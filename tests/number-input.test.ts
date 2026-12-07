@@ -4,6 +4,7 @@ import {
   clampMultiplier,
   computeBasePerUnit,
   formatCleanNumber,
+  parseManualLogCommand,
   parseNumericInput,
   sanitizeNumericInput,
   scaleMacrosFromBase,
@@ -96,5 +97,38 @@ describe("custom portion multiplier scaling", () => {
     assert.equal(clampMultiplier(0.001), 0.05);
     assert.equal(clampMultiplier(999), 50);
     assert.equal(clampMultiplier(-2), 1);
+  });
+});
+
+describe("parseManualLogCommand — Telegram /log custom meal entry", () => {
+  it("parses multi-word meal name with kcal, protein, carbs, and fat", () => {
+    assert.deepEqual(
+      parseManualLogCommand("/log Home Protein Oats 420 35.5 45 10.2"),
+      {
+        item_name: "Home Protein Oats",
+        calories: 420,
+        protein_g: 35.5,
+        carbs_g: 45,
+        fat_g: 10.2,
+      }
+    );
+  });
+
+  it("parses calories-only custom meal command", () => {
+    assert.deepEqual(
+      parseManualLogCommand("/log Chicken Salad 350"),
+      {
+        item_name: "Chicken Salad",
+        calories: 350,
+        protein_g: 0,
+        carbs_g: 0,
+        fat_g: 0,
+      }
+    );
+  });
+
+  it("returns null for invalid or incomplete /log commands", () => {
+    assert.equal(parseManualLogCommand("/log"), null);
+    assert.equal(parseManualLogCommand("/log Chicken Salad"), null);
   });
 });

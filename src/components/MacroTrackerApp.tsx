@@ -33,7 +33,12 @@ import {
   type DashboardResponse,
   type RuntimeStatus,
 } from "@/lib/client-api";
-import { formatSgDateLabel, getSgToday, shiftSgDate } from "@/lib/date-sg";
+import {
+  formatSgDateLabel,
+  getSgToday,
+  getSgWeekStartSunday,
+  shiftSgDate,
+} from "@/lib/date-sg";
 import type { MealLog } from "@/types/nutrition";
 
 type ActiveTab = "today" | "foods" | "trends";
@@ -41,6 +46,9 @@ type ActiveTab = "today" | "foods" | "trends";
 export function MacroTrackerApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("today");
   const [selectedDate, setSelectedDate] = useState<string>(() => getSgToday());
+  const [selectedWeekStart, setSelectedWeekStart] = useState<string>(() =>
+    getSgWeekStartSunday(getSgToday())
+  );
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,21 +66,24 @@ export function MacroTrackerApp() {
     }, 3000);
   }, []);
 
-  const loadDashboard = useCallback(async (date: string) => {
-    try {
-      const data = await clientApi.getDashboard(date);
-      setAuthError(null);
-      setDashboard(data);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to load";
-      if (/telegram|whitelist|restricted|session/i.test(msg)) {
-        setAuthError(msg);
+  const loadDashboard = useCallback(
+    async (date: string, weekStart: string = selectedWeekStart) => {
+      try {
+        const data = await clientApi.getDashboard(date, weekStart);
+        setAuthError(null);
+        setDashboard(data);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to load";
+        if (/telegram|whitelist|restricted|session/i.test(msg)) {
+          setAuthError(msg);
+        }
+        console.error(err);
+      } finally {
+        setLoading(false);
       }
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [selectedWeekStart]
+  );
 
   useEffect(() => {
     const wa = getTelegramWebApp();
@@ -88,8 +99,8 @@ export function MacroTrackerApp() {
   }, []);
 
   useEffect(() => {
-    loadDashboard(selectedDate);
-  }, [selectedDate, loadDashboard]);
+    loadDashboard(selectedDate, selectedWeekStart);
+  }, [selectedDate, selectedWeekStart, loadDashboard]);
 
   async function handleDeleteLog(log: MealLog) {
     setDeletingId(log.id);
@@ -382,12 +393,21 @@ export function MacroTrackerApp() {
         ) : (
           <TrendsTab
             trends={dashboard.trends}
+            last7Logs={dashboard.last7Logs ?? []}
+            weekStart={dashboard.weekStart ?? selectedWeekStart}
+            weekEnd={dashboard.weekEnd ?? shiftSgDate(selectedWeekStart, 6)}
+            weekDays={dashboard.weekDays ?? []}
             weekLogs={dashboard.weekLogs ?? []}
+            weeklyAverages={dashboard.weeklyAverages ?? []}
             profile={dashboard.profile}
             deletingId={deletingId}
             onSelectDate={(date) => {
               setSelectedDate(date);
               setActiveTab("today");
+            }}
+            onChangeWeekStart={(ws) => {
+              triggerHaptic("light");
+              setSelectedWeekStart(ws);
             }}
             onEditLog={(log) => {
               triggerHaptic("light");
@@ -412,7 +432,7 @@ export function MacroTrackerApp() {
             [
               { id: "today", label: "Today", icon: Utensils },
               { id: "foods", label: "Food DB", icon: BookOpen },
-              { id: "trends", label: "7-Day Trends", icon: BarChart3 },
+              { id: "trends", label: "Trends", icon: BarChart3 },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;

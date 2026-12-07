@@ -1,14 +1,23 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSgToday, isValidIsoDate, suggestMealTypeBySgHour } from "@/lib/date-sg";
+import {
+  getLastNDaysSg,
+  getSgToday,
+  getSgWeekDates,
+  getSgWeekStartSunday,
+  isValidIsoDate,
+  shiftSgDate,
+  suggestMealTypeBySgHour,
+} from "@/lib/date-sg";
 import {
   getMealLogsByDate,
+  getMealLogsByDateRange,
   getOrCreateProfile,
-  getRecentTrends,
   insertMealLogs,
   sumMacros,
 } from "@/lib/repository";
 import { authenticateApiRequest } from "@/lib/telegram-auth";
+import { buildDailyTrendPoints, buildWeeklyAverages } from "@/lib/trends";
 
 const SaveLogItemSchema = z.object({
   item_name: z.string().min(1).max(200),
@@ -60,24 +69,52 @@ export async function GET(request: Request) {
     if (!auth.ok) return auth.response;
     const user = auth.user;
     const { searchParams } = new URL(request.url);
+    const sgToday = getSgToday();
     const requestedDate = searchParams.get("date");
     const date =
       requestedDate && isValidIsoDate(requestedDate)
         ? requestedDate
-        : getSgToday();
+        : sgToday;
     const trendDays = Math.min(
       Math.max(Number(searchParams.get("trendDays") ?? "7") || 7, 1),
       30
     );
 
-    const [profile, logs, recent] = await Promise.all([
+    const requestedWeekStart = searchParams.get("weekStart");
+    const currentWeekStart = getSgWeekStartSunday(sgToday);
+    const weekStart =
+      requestedWeekStart && isValidIsoDate(requestedWeekStart)
+        ? getSgWeekStartSunday(requestedWeekStart)
+        : currentWeekStart;
+    const weekEnd = shiftSgDate(weekStart, 6);
+
+    // Fetch 6 Sun-Sat weeks (or further back if viewing an older week) in one range query
+    const sixWeeksStart = shiftSgDate(currentWeekStart, -5 * 7);
+    const lastNDates = getLastNDaysSg(trendDays, sgToday);
+    const rangeStart = [sixWeeksStart, weekStart, lastNDates[0]].sort()[0];
+    const rangeEnd = [shiftSgDate(currentWeekStart, 6), weekEnd, sgToday]
+      .sort()
+      .at(-1)!;
+
+    const [profile, logs, rangeLogs] = await Promise.all([
       getOrCreateProfile(user.userId, {
         telegramId: user.telegramId,
         displayName: user.displayName,
       }),
       getMealLogsByDate(user.userId, date),
-      getRecentTrends(user.userId, trendDays, getSgToday()),
+      getMealLogsByDateRange(user.userId, rangeStart, rangeEnd),
     ]);
+
+    const trends = buildDailyTrendPoints(lastNDates, rangeLogs);
+    const last7Set = new Set(lastNDates);
+    const last7Logs = rangeLogs.filter((l) => last7Set.has(l.logged_date));
+
+    const weekDates = getSgWeekDates(weekStart);
+    const weekDays = buildDailyTrendPoints(weekDates, rangeLogs);
+    const weekSet = new Set(weekDates);
+    const weekLogs = rangeLogs.filter((l) => weekSet.has(l.logged_date));
+
+    const weeklyAverages = buildWeeklyAverages(rangeLogs, sgToday, 6);
 
     return NextResponse.json({
       user: {
@@ -90,8 +127,13 @@ export async function GET(request: Request) {
       date,
       logs,
       totals: sumMacros(logs),
-      trends: recent.trends,
-      weekLogs: recent.weekLogs,
+      trends,
+      last7Logs,
+      weekStart,
+      weekEnd,
+      weekDays,
+      weekLogs,
+      weeklyAverages,
     });
   } catch (err) {
     console.error("[api/logs GET] Error:", err);

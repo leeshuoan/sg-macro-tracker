@@ -139,3 +139,14 @@ export interface DailyTrendPoint {
   fat_g: number;
   count: number;
 }
+
+export interface WeeklyAveragePoint {
+  weekStart: string; // Sunday YYYY-MM-DD
+  weekEnd: string; // Saturday YYYY-MM-DD
+  label: string; // e.g. "6 Dec"
+  totalCalories: number;
+  avgCalories: number; // Average kcal per logged day in that week
+  avgProteinG: number;
+  loggedDays: number;
+  isCurrentWeek: boolean;
+}

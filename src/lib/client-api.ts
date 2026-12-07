@@ -9,6 +9,7 @@ import type {
   ParsedMealItem,
   SgFood,
   UserProfile,
+  WeeklyAveragePoint,
 } from "@/types/nutrition";
 
 export interface TelegramWebAppGlobal {
@@ -137,14 +138,22 @@ export interface DashboardResponse {
   logs: MealLog[];
   totals: MacroTotals;
   trends: DailyTrendPoint[];
+  last7Logs: MealLog[];
+  weekStart: string;
+  weekEnd: string;
+  weekDays: DailyTrendPoint[];
   weekLogs: MealLog[];
+  weeklyAverages: WeeklyAveragePoint[];
 }
 
 export const clientApi = {
   getStatus: () => apiJson<RuntimeStatus>("/api/status"),
 
-  getDashboard: (date?: string) => {
-    const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  getDashboard: (date?: string, weekStart?: string) => {
+    const params = new URLSearchParams();
+    if (date) params.set("date", date);
+    if (weekStart) params.set("weekStart", weekStart);
+    const qs = params.toString() ? `?${params.toString()}` : "";
     return apiJson<DashboardResponse>(`/api/logs${qs}`);
   },
 

@@ -69,6 +69,41 @@ export function formatShortWeekday(dateStr: string): string {
 }
 
 /**
+ * Formats YYYY-MM-DD as a compact day+month label, e.g. "6 Dec".
+ */
+export function formatShortDayMonth(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 4, 0, 0));
+  return new Intl.DateTimeFormat("en-SG", {
+    timeZone: SG_TZ,
+    day: "numeric",
+    month: "short",
+  }).format(dt);
+}
+
+/**
+ * Returns the Sunday (YYYY-MM-DD) starting the calendar week containing `dateStr`.
+ * (Sunday = 0, Monday = 1, ..., Saturday = 6)
+ */
+export function getSgWeekStartSunday(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  const dow = utc.getUTCDay(); // 0 = Sun ... 6 = Sat
+  return shiftSgDate(dateStr, -dow);
+}
+
+/**
+ * Returns the 7 consecutive YYYY-MM-DD dates (Sun -> Sat) starting at `weekStartSunday`.
+ */
+export function getSgWeekDates(weekStartSunday: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    out.push(shiftSgDate(weekStartSunday, i));
+  }
+  return out;
+}
+
+/**
  * Suggests a default meal type based on current Singapore local hour.
  */
 export function suggestMealTypeBySgHour(now: Date = new Date()): MealType {

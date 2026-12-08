@@ -17,6 +17,7 @@ import {
   getSgWeekStartSunday,
   shiftSgDate,
 } from "@/lib/date-sg";
+import { computeDailyBarChartScale } from "@/lib/trends";
 import type {
   DailyTrendPoint,
   MealLog,
@@ -115,14 +116,11 @@ export function TrendsTab({
         )
       : 0;
 
-  const maxBarCal = Math.max(
-    profile.daily_calories * 1.2,
-    ...barDays.map((d) => d.calories),
-    1000
-  );
-  const goalLinePct = Math.min((profile.daily_calories / maxBarCal) * 100, 100);
-  const barAvgLinePct =
-    barAvgCal > 0 ? Math.min((barAvgCal / maxBarCal) * 100, 100) : null;
+  const {
+    goalLinePct,
+    avgLinePct: barAvgLinePct,
+    getBarHeightPct,
+  } = computeDailyBarChartScale(barDays, profile.daily_calories, barAvgCal);
 
   return (
     <div className="space-y-3">
@@ -296,39 +294,60 @@ export function TrendsTab({
           )}
         </div>
 
-        <div className="relative mt-4 h-44 pt-4">
-          {/* Goal dashed line */}
-          <div
-            className="pointer-events-none absolute inset-x-0 border-t border-dashed border-teal-500"
-            style={{ bottom: `${goalLinePct}%` }}
-          />
-
-          {/* Bar chart period Average line */}
-          {barAvgLinePct !== null && (
-            <div
-              className="pointer-events-none absolute inset-x-0 border-t-2 border-indigo-400/80"
-              style={{ bottom: `${barAvgLinePct}%` }}
-            />
-          )}
-
-          <div className="grid h-full grid-cols-7 items-end gap-2">
+        <div className="mt-4">
+          {/* Calorie numbers above plot area (kept outside so bars & reference lines share exact 0–100% coordinates) */}
+          <div className="mb-1.5 grid grid-cols-7 gap-2">
             {barDays.map((day) => {
-              const pct = Math.min((day.calories / maxBarCal) * 100, 100);
               const overGoal = day.calories > profile.daily_calories;
               const isFuture = day.date > sgToday;
-              const isToday = day.date === sgToday;
               return (
                 <button
-                  key={day.date}
+                  key={`${day.date}-val`}
                   type="button"
                   disabled={isFuture}
                   onClick={() => onSelectDate(day.date)}
-                  className="group flex h-full flex-col items-center justify-end gap-1.5 disabled:cursor-default disabled:opacity-45"
+                  className={`text-center text-[10px] font-semibold tabular-nums transition disabled:cursor-default disabled:opacity-45 ${
+                    overGoal
+                      ? "text-rose-600 hover:text-rose-700"
+                      : "text-slate-500 hover:text-teal-700"
+                  }`}
                 >
-                  <span className="text-[10px] font-semibold tabular-nums text-slate-500 group-hover:text-teal-700">
-                    {day.calories > 0 ? day.calories : "—"}
-                  </span>
-                  <div className="flex w-full flex-1 items-end">
+                  {day.calories > 0 ? day.calories : "—"}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Shared plot box: bars, Goal line, and Avg line all map 0%..100% identically */}
+          <div className="relative h-36 border-b border-slate-200">
+            {/* Goal dashed line */}
+            <div
+              className="pointer-events-none absolute inset-x-0 z-10 translate-y-1/2 border-t-2 border-dashed border-teal-500"
+              style={{ bottom: `${goalLinePct}%` }}
+            />
+
+            {/* Bar chart period Average line */}
+            {barAvgLinePct !== null && (
+              <div
+                className="pointer-events-none absolute inset-x-0 z-10 translate-y-1/2 border-t-2 border-indigo-400/80"
+                style={{ bottom: `${barAvgLinePct}%` }}
+              />
+            )}
+
+            <div className="grid h-full grid-cols-7 items-end gap-2">
+              {barDays.map((day) => {
+                const pct = getBarHeightPct(day.calories);
+                const overGoal = day.calories > profile.daily_calories;
+                const isFuture = day.date > sgToday;
+                return (
+                  <button
+                    key={day.date}
+                    type="button"
+                    disabled={isFuture}
+                    onClick={() => onSelectDate(day.date)}
+                    aria-label={`${day.label}: ${day.calories} kcal`}
+                    className="group flex h-full w-full items-end disabled:cursor-default disabled:opacity-45"
+                  >
                     <div
                       className={`w-full rounded-t-lg transition-all duration-300 ${
                         day.calories === 0
@@ -339,17 +358,31 @@ export function TrendsTab({
                       }`}
                       style={{
                         height:
-                          day.calories === 0 ? "6px" : `${Math.max(pct, 8)}%`,
+                          day.calories === 0 ? "6px" : `${Math.max(pct, 3)}%`,
                       }}
                     />
-                  </div>
-                  <span
-                    className={`text-[11px] font-medium ${
-                      isToday ? "font-bold text-teal-700" : "text-slate-600"
-                    }`}
-                  >
-                    {day.label}
-                  </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Weekday labels below plot area */}
+          <div className="mt-1.5 grid grid-cols-7 gap-2">
+            {barDays.map((day) => {
+              const isFuture = day.date > sgToday;
+              const isToday = day.date === sgToday;
+              return (
+                <button
+                  key={`${day.date}-lbl`}
+                  type="button"
+                  disabled={isFuture}
+                  onClick={() => onSelectDate(day.date)}
+                  className={`text-center text-[11px] font-medium disabled:cursor-default disabled:opacity-45 ${
+                    isToday ? "font-bold text-teal-700" : "text-slate-600"
+                  }`}
+                >
+                  {day.label}
                 </button>
               );
             })}

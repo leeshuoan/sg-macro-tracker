@@ -85,3 +85,32 @@ export function buildWeeklyAverages(
 
   return points;
 }
+
+/**
+ * Computes unified 0–100% vertical plot coordinates shared by bars, the daily goal
+ * dashed line, and the period average line inside the Daily Calories bar plot area.
+ */
+export function computeDailyBarChartScale(
+  days: Array<{ calories: number }>,
+  dailyGoal: number,
+  avgCalories: number
+): {
+  maxBarCal: number;
+  goalLinePct: number;
+  avgLinePct: number | null;
+  getBarHeightPct: (calories: number) => number;
+} {
+  const maxBarCal = Math.max(
+    dailyGoal * 1.2,
+    ...days.map((d) => d.calories),
+    1000
+  );
+  const toPct = (val: number) => Math.min(Math.max((val / maxBarCal) * 100, 0), 100);
+
+  return {
+    maxBarCal,
+    goalLinePct: toPct(dailyGoal),
+    avgLinePct: avgCalories > 0 ? toPct(avgCalories) : null,
+    getBarHeightPct: (calories: number) => (calories <= 0 ? 0 : toPct(calories)),
+  };
+}

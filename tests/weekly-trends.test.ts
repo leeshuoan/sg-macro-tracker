@@ -1,7 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { getSgWeekDates, getSgWeekStartSunday } from "../src/lib/date-sg";
-import { buildWeeklyAverages } from "../src/lib/trends";
+import {
+  buildWeeklyAverages,
+  computeDailyBarChartScale,
+} from "../src/lib/trends";
 import type { MealLog } from "../src/types/nutrition";
 
 function makeLog(logged_date: string, calories: number, protein_g = 120): MealLog {
@@ -91,5 +94,26 @@ describe("buildWeeklyAverages — flexible dieting / cheat-day math", () => {
     assert.equal(curWeek.avgCalories, 2100);
     assert.equal(curWeek.avgProteinG, 140);
     assert.equal(curWeek.isCurrentWeek, true);
+  });
+});
+
+describe("computeDailyBarChartScale — bar height vs daily goal line alignment", () => {
+  it("places bars strictly above the goal line when calories exceed goal and below when under", () => {
+    const days = [
+      { calories: 1800 },
+      { calories: 2000 },
+      { calories: 2250 },
+      { calories: 2900 },
+      { calories: 0 },
+    ];
+    const scale = computeDailyBarChartScale(days, 2000, 2238);
+
+    assert.equal(scale.maxBarCal, 2900);
+    assert.ok(scale.getBarHeightPct(1800) < scale.goalLinePct);
+    assert.equal(scale.getBarHeightPct(2000), scale.goalLinePct);
+    assert.ok(scale.getBarHeightPct(2250) > scale.goalLinePct);
+    assert.equal(scale.getBarHeightPct(2900), 100);
+    assert.ok(scale.avgLinePct !== null && scale.avgLinePct > scale.goalLinePct);
+    assert.equal(scale.getBarHeightPct(0), 0);
   });
 });

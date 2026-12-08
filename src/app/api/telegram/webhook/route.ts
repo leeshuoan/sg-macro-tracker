@@ -3,12 +3,15 @@ import { formatSgDateLabel, getSgToday, suggestMealTypeBySgHour } from "@/lib/da
 import { parseManualLogCommand } from "@/lib/number-input";
 import { lookupSgNutrition } from "@/lib/nutrition-engine";
 import {
+  addWhitelistedTelegramIdentifiers,
   createPendingBotLog,
   getMealLogsByDate,
   getOrCreateProfile,
   getPendingBotLog,
   insertMealLogs,
+  listWhitelistedTelegramIdentifiers,
   markPendingBotLogStatus,
+  removeWhitelistedTelegramIdentifiers,
   saveParsedItemsToUserFoods,
   sumMacros,
   updateProfileGoals,
@@ -20,7 +23,13 @@ import {
   telegramApi,
   type InlineKeyboardButton,
 } from "@/lib/telegram-bot";
-import { isTelegramUserAllowed } from "@/lib/telegram-auth";
+import {
+  formatTelegramIdentifier,
+  getAdminTelegramSet,
+  isTelegramAdmin,
+  isTelegramUserAllowed,
+  parseWhitelistCommand,
+} from "@/lib/telegram-auth";
 
 interface TelegramUpdate {
   update_id: number;
@@ -97,8 +106,8 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
   const from = msg.from;
   if (!from || !text) return;
 
-  // Enforce Telegram handle / user ID whitelist before touching DB or AI APIs
-  if (!isTelegramUserAllowed({ id: from.id, username: from.username })) {
+  // Enforce Telegram admin / DB whitelist before touching AI APIs or user data
+  if (!(await isTelegramUserAllowed({ id: from.id, username: from.username }))) {
     const who = from.username ? `@${escapeHtml(from.username)}` : `ID ${from.id}`;
     await telegramApi("sendMessage", {
       chat_id: chatId,
@@ -106,6 +115,159 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
       parse_mode: "HTML",
     });
     return;
+  }
+
+  const isAdmin = isTelegramAdmin({ id: from.id, username: from.username });
+
+  // Admin-only whitelist management commands (/whitelist, /allow, /revoke)
+  const wlCmd = parseWhitelistCommand(text);
+  if (wlCmd) {
+    if (!isAdmin) {
+      const hasAdminConfigured = Boolean(getAdminTelegramSet());
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: hasAdminConfigured
+          ? `🔒 <b>Admin Only</b>\nOnly the configured bot admin can manage the whitelist.`
+          : `⚙️ <b>Admin Not Configured</b>\nSet <code>TELEGRAM_ADMIN_HANDLE</code> in Vercel environment variables to enable bot-managed whitelist commands.`,
+        parse_mode: "HTML",
+      });
+      return;
+    }
+
+    const adminListFormatted = Array.from(getAdminTelegramSet() ?? [])
+      .map((a) => `<code>${escapeHtml(formatTelegramIdentifier(a))}</code>`)
+      .join(", ");
+
+    if (wlCmd.action === "help") {
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: [
+          `<b>🛡️ Whitelist Admin Commands</b>`,
+          `• <code>/whitelist</code> — View current whitelist`,
+          `• <code>/whitelist add @handle</code> (or <code>/allow @handle</code>) — Allow user(s)`,
+          `• <code>/whitelist remove @handle</code> (or <code>/revoke @handle</code>) — Remove user(s)`,
+          `\nYou can pass multiple @handles or numeric Telegram IDs separated by spaces or commas.`,
+        ].join("\n"),
+        parse_mode: "HTML",
+      });
+      return;
+    }
+
+    try {
+      if (wlCmd.action === "list") {
+        const entries = await listWhitelistedTelegramIdentifiers();
+        const lines = [
+          `<b>🛡️ Telegram Whitelist</b>`,
+          `<b>Admin (Vercel env):</b> ${adminListFormatted}\n`,
+          entries.length > 0
+            ? `<b>Whitelisted Users (${entries.length}):</b>\n${entries
+                .map((e) => `• <code>${escapeHtml(formatTelegramIdentifier(e.identifier))}</code>`)
+                .join("\n")}`
+            : `<b>Whitelisted Users (0):</b>\n<i>None yet.</i>`,
+          `\nManage with:\n<code>/whitelist add @handle</code>\n<code>/whitelist remove @handle</code>`,
+        ];
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text: lines.join("\n"),
+          parse_mode: "HTML",
+        });
+        return;
+      }
+
+      if (wlCmd.action === "add") {
+        const addedBy = from.username ? `@${from.username}` : `tg:${from.id}`;
+        const added =
+          wlCmd.targets.length > 0
+            ? await addWhitelistedTelegramIdentifiers(wlCmd.targets, addedBy)
+            : [];
+        const allEntries = await listWhitelistedTelegramIdentifiers();
+        const lines: string[] = [];
+
+        if (added.length > 0) {
+          lines.push(
+            `✅ <b>Added to whitelist:</b> ${added
+              .map((e) => `<code>${escapeHtml(formatTelegramIdentifier(e.identifier))}</code>`)
+              .join(", ")}`
+          );
+        }
+        if (wlCmd.invalid.length > 0) {
+          lines.push(
+            `⚠️ <b>Skipped invalid:</b> ${wlCmd.invalid
+              .map((x) => `<code>${escapeHtml(x)}</code>`)
+              .join(", ")}`
+          );
+        }
+        lines.push(`Total whitelisted users: <b>${allEntries.length}</b> (+ admin)`);
+
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text: lines.join("\n"),
+          parse_mode: "HTML",
+        });
+        return;
+      }
+
+      if (wlCmd.action === "remove") {
+        const adminSet = getAdminTelegramSet() ?? new Set<string>();
+        const protectedAdmins = wlCmd.targets.filter((t) => adminSet.has(t));
+        const removable = wlCmd.targets.filter((t) => !adminSet.has(t));
+
+        const removed =
+          removable.length > 0
+            ? await removeWhitelistedTelegramIdentifiers(removable)
+            : [];
+        const removedSet = new Set(removed);
+        const notFound = removable.filter((t) => !removedSet.has(t));
+        const allEntries = await listWhitelistedTelegramIdentifiers();
+
+        const lines: string[] = [];
+        if (removed.length > 0) {
+          lines.push(
+            `🗑️ <b>Removed from whitelist:</b> ${removed
+              .map((id) => `<code>${escapeHtml(formatTelegramIdentifier(id))}</code>`)
+              .join(", ")}`
+          );
+        }
+        if (notFound.length > 0) {
+          lines.push(
+            `ℹ️ <b>Not on whitelist:</b> ${notFound
+              .map((id) => `<code>${escapeHtml(formatTelegramIdentifier(id))}</code>`)
+              .join(", ")}`
+          );
+        }
+        if (protectedAdmins.length > 0) {
+          lines.push(
+            `🛡️ <b>Admin cannot be removed here:</b> ${protectedAdmins
+              .map((id) => `<code>${escapeHtml(formatTelegramIdentifier(id))}</code>`)
+              .join(", ")} (managed via <code>TELEGRAM_ADMIN_HANDLE</code> in Vercel)`
+          );
+        }
+        if (wlCmd.invalid.length > 0) {
+          lines.push(
+            `⚠️ <b>Skipped invalid:</b> ${wlCmd.invalid
+              .map((x) => `<code>${escapeHtml(x)}</code>`)
+              .join(", ")}`
+          );
+        }
+        lines.push(`Total whitelisted users: <b>${allEntries.length}</b> (+ admin)`);
+
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text: lines.join("\n"),
+          parse_mode: "HTML",
+        });
+        return;
+      }
+    } catch (err) {
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: `❌ ${escapeHtml(
+          err instanceof Error ? err.message : "Failed to update whitelist"
+        )}`,
+        parse_mode: "HTML",
+      });
+      return;
+    }
   }
 
   const userId = `tg:${from.id}`;
@@ -135,6 +297,14 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
       `/today — Today's calories & macro progress`,
       `/log — Quick manual entry (no web lookup): <code>/log Protein Oats 420 35 45 10</code>`,
       `/goals — View or update targets (e.g. <code>/goals 2100 150 220 65</code>)`,
+      ...(isAdmin
+        ? [
+            `\n<b>Admin Commands:</b>`,
+            `/whitelist — View whitelisted users`,
+            `/whitelist add @handle — Add user(s) (or <code>/allow @handle</code>)`,
+            `/whitelist remove @handle — Remove user(s) (or <code>/revoke @handle</code>)`,
+          ]
+        : []),
     ].join("\n");
 
     await telegramApi("sendMessage", {
@@ -330,7 +500,7 @@ async function handleCallbackQuery(
     return;
   }
 
-  if (!isTelegramUserAllowed({ id: cb.from.id, username: cb.from.username })) {
+  if (!(await isTelegramUserAllowed({ id: cb.from.id, username: cb.from.username }))) {
     await telegramApi("answerCallbackQuery", {
       callback_query_id: cb.id,
       text: "Access restricted: not on whitelist.",

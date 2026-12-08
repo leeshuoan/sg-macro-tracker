@@ -35,7 +35,7 @@ const CreateFoodSchema = z.object({
 
 export async function GET(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
 
@@ -67,7 +67,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
 

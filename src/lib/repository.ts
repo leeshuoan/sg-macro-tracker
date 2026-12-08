@@ -27,10 +27,17 @@ import type {
  * In-memory fallback store used ONLY when Supabase env vars are not configured yet.
  * Lets developers test the entire UI & logging loop immediately on `npm run dev`.
  */
+export interface TelegramWhitelistEntry {
+  identifier: string;
+  added_by: string | null;
+  created_at: string;
+}
+
 interface LocalMemoryStore {
   profiles: Map<string, UserProfile>;
   foods: SgFood[];
   logs: MealLog[];
+  whitelist: Map<string, TelegramWhitelistEntry>;
   pendingBotLogs: Map<
     string,
     {
@@ -60,6 +67,7 @@ function getLocalStore(): LocalMemoryStore {
         id: f.id ?? crypto.randomUUID(),
       })),
       logs: [],
+      whitelist: new Map(),
       pendingBotLogs: new Map(),
     };
   }
@@ -761,6 +769,167 @@ export async function markPendingBotLogStatus(
     .from("pending_bot_logs")
     .update({ status })
     .eq("id", pendingId);
+}
+
+// --- Bot-Managed Telegram Whitelist Helpers ---
+
+function isMissingWhitelistTableError(message: string): boolean {
+  return /telegram_whitelist/i.test(message) && /does not exist|schema cache|not find/i.test(message);
+}
+
+export async function listWhitelistedTelegramIdentifiers(): Promise<
+  TelegramWhitelistEntry[]
+> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    return Array.from(getLocalStore().whitelist.values()).sort((a, b) =>
+      a.identifier.localeCompare(b.identifier)
+    );
+  }
+
+  const { data, error } = await supabase
+    .from("telegram_whitelist")
+    .select("identifier, added_by, created_at")
+    .order("identifier", { ascending: true });
+
+  if (error) {
+    if (isMissingWhitelistTableError(error.message)) {
+      throw new Error(
+        "Whitelist table missing. Run supabase/migrations/003_telegram_whitelist.sql in Supabase SQL Editor."
+      );
+    }
+    throw new Error(`Failed to load whitelist: ${error.message}`);
+  }
+  return (data ?? []) as TelegramWhitelistEntry[];
+}
+
+export async function isTelegramIdentifierWhitelisted(
+  identifiers: string[]
+): Promise<boolean> {
+  const clean = Array.from(
+    new Set(
+      identifiers
+        .map((s) => s.trim().replace(/^@/, "").toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (clean.length === 0) return false;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    return clean.some((id) => store.whitelist.has(id));
+  }
+
+  const { data, error } = await supabase
+    .from("telegram_whitelist")
+    .select("identifier")
+    .in("identifier", clean)
+    .limit(1);
+
+  if (error) {
+    if (isMissingWhitelistTableError(error.message)) {
+      console.warn(
+        "[whitelist] telegram_whitelist table not found; run supabase/migrations/003_telegram_whitelist.sql"
+      );
+      return false;
+    }
+    throw new Error(`Failed to check whitelist: ${error.message}`);
+  }
+  return (data?.length ?? 0) > 0;
+}
+
+export async function addWhitelistedTelegramIdentifiers(
+  identifiers: string[],
+  addedBy: string
+): Promise<TelegramWhitelistEntry[]> {
+  const clean = Array.from(
+    new Set(
+      identifiers
+        .map((s) => s.trim().replace(/^@/, "").toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (clean.length === 0) return [];
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const nowIso = new Date().toISOString();
+    const saved: TelegramWhitelistEntry[] = [];
+    for (const identifier of clean) {
+      const existing = store.whitelist.get(identifier);
+      const entry: TelegramWhitelistEntry = existing ?? {
+        identifier,
+        added_by: addedBy,
+        created_at: nowIso,
+      };
+      store.whitelist.set(identifier, entry);
+      saved.push(entry);
+    }
+    return saved;
+  }
+
+  const rows = clean.map((identifier) => ({
+    identifier,
+    added_by: addedBy,
+  }));
+
+  const { data, error } = await supabase
+    .from("telegram_whitelist")
+    .upsert(rows, { onConflict: "identifier" })
+    .select("identifier, added_by, created_at");
+
+  if (error) {
+    if (isMissingWhitelistTableError(error.message)) {
+      throw new Error(
+        "Whitelist table missing. Run supabase/migrations/003_telegram_whitelist.sql in Supabase SQL Editor."
+      );
+    }
+    throw new Error(`Failed to add to whitelist: ${error.message}`);
+  }
+  return (data ?? []) as TelegramWhitelistEntry[];
+}
+
+export async function removeWhitelistedTelegramIdentifiers(
+  identifiers: string[]
+): Promise<string[]> {
+  const clean = Array.from(
+    new Set(
+      identifiers
+        .map((s) => s.trim().replace(/^@/, "").toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (clean.length === 0) return [];
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const store = getLocalStore();
+    const removed: string[] = [];
+    for (const identifier of clean) {
+      if (store.whitelist.delete(identifier)) {
+        removed.push(identifier);
+      }
+    }
+    return removed;
+  }
+
+  const { data, error } = await supabase
+    .from("telegram_whitelist")
+    .delete()
+    .in("identifier", clean)
+    .select("identifier");
+
+  if (error) {
+    if (isMissingWhitelistTableError(error.message)) {
+      throw new Error(
+        "Whitelist table missing. Run supabase/migrations/003_telegram_whitelist.sql in Supabase SQL Editor."
+      );
+    }
+    throw new Error(`Failed to remove from whitelist: ${error.message}`);
+  }
+  return (data ?? []).map((row) => String(row.identifier));
 }
 
 function normalizeMealLogRow(row: Record<string, unknown>): MealLog {

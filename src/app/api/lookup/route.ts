@@ -10,7 +10,7 @@ const LookupRequestSchema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
 
     const body = await request.json();

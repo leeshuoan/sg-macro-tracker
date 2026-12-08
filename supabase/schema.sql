@@ -105,6 +105,13 @@ CREATE TABLE IF NOT EXISTS public.pending_bot_logs (
 CREATE INDEX IF NOT EXISTS idx_pending_bot_logs_user_status
   ON public.pending_bot_logs (user_id, status, created_at DESC);
 
+-- 5. Bot-Managed Telegram Whitelist (managed exclusively by TELEGRAM_ADMIN_HANDLE via bot commands)
+CREATE TABLE IF NOT EXISTS public.telegram_whitelist (
+  identifier TEXT PRIMARY KEY,
+  added_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Auto-update updated_at trigger
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER AS $$
@@ -131,6 +138,7 @@ ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sg_foods ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.meal_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_bot_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.telegram_whitelist ENABLE ROW LEVEL SECURITY;
 
 -- Allow read-only public access ONLY to shared SG Food Repo entries (never private user foods)
 DROP POLICY IF EXISTS "Public read sg_foods" ON public.sg_foods;

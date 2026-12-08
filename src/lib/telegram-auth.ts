@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { isTelegramIdentifierWhitelisted } from "@/lib/repository";
 import type { LoggedVia } from "@/types/nutrition";
 
 export interface TelegramWebAppUser {
@@ -18,11 +19,62 @@ export interface ResolvedRequestUser {
   isVerifiedTelegram: boolean;
 }
 
+const VALID_TG_HANDLE_REGEX = /^[a-z0-9_]{3,32}$/;
+const VALID_TG_ID_REGEX = /^\d{4,20}$/;
+
+export function normalizeTelegramIdentifier(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^@/, "").toLowerCase();
+  if (!cleaned) return null;
+  if (VALID_TG_HANDLE_REGEX.test(cleaned) || VALID_TG_ID_REGEX.test(cleaned)) {
+    return cleaned;
+  }
+  return null;
+}
+
+export function formatTelegramIdentifier(identifier: string): string {
+  return VALID_TG_ID_REGEX.test(identifier) ? `ID ${identifier}` : `@${identifier}`;
+}
+
 /**
- * Parses TELEGRAM_ALLOWED_HANDLES (comma-separated @handles and/or numeric Telegram IDs).
- * Returns null if no whitelist is configured (open access).
+ * Parses TELEGRAM_ADMIN_HANDLE (or TELEGRAM_ADMIN_HANDLES) from env config.
+ * Supports one or more comma/space-separated @handles and/or numeric Telegram IDs.
  */
-export function getAllowedTelegramSet(): Set<string> | null {
+export function getAdminTelegramSet(): Set<string> | null {
+  const raw = (
+    process.env.TELEGRAM_ADMIN_HANDLE ??
+    process.env.TELEGRAM_ADMIN_HANDLES ??
+    ""
+  ).trim();
+  if (!raw) return null;
+
+  const entries = raw
+    .split(/[,\s]+/)
+    .map((s) => s.trim().replace(/^@/, "").toLowerCase())
+    .filter(Boolean);
+
+  return entries.length > 0 ? new Set(entries) : null;
+}
+
+export function isTelegramAdmin(user: {
+  id?: number | null;
+  username?: string | null;
+}): boolean {
+  const admins = getAdminTelegramSet();
+  if (!admins) return false;
+
+  if (user.username && admins.has(user.username.replace(/^@/, "").toLowerCase())) {
+    return true;
+  }
+  if (user.id !== undefined && user.id !== null && admins.has(String(user.id))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Legacy env fallback: parses TELEGRAM_ALLOWED_HANDLES when TELEGRAM_ADMIN_HANDLE is not yet set.
+ */
+export function getLegacyAllowedTelegramSet(): Set<string> | null {
   const raw = process.env.TELEGRAM_ALLOWED_HANDLES?.trim();
   if (!raw) return null;
 
@@ -34,21 +86,119 @@ export function getAllowedTelegramSet(): Set<string> | null {
   return entries.length > 0 ? new Set(entries) : null;
 }
 
+export type WhitelistCommand =
+  | { action: "list" }
+  | { action: "add"; targets: string[]; invalid: string[] }
+  | { action: "remove"; targets: string[]; invalid: string[] }
+  | { action: "help" };
+
 /**
- * Checks whether a Telegram user (by @username or numeric user id) is on TELEGRAM_ALLOWED_HANDLES.
- * If TELEGRAM_ALLOWED_HANDLES is unset/empty, returns true.
+ * Parses admin Telegram bot whitelist commands:
+ *   /whitelist
+ *   /whitelist list
+ *   /whitelist add @alice @bob 123456
+ *   /whitelist remove @alice   (also supports rm / del / delete)
+ *   /allow @alice @bob
+ *   /revoke @alice             (also supports /disallow)
  */
-export function isTelegramUserAllowed(user: {
+export function parseWhitelistCommand(text: string): WhitelistCommand | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) return null;
+
+  const tokens = trimmed.split(/\s+/);
+  const cmd = tokens[0].toLowerCase().split("@")[0];
+  const rest = tokens.slice(1);
+
+  const parseTargets = (args: string[]) => {
+    const rawItems = args
+      .flatMap((a) => a.split(","))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const targets: string[] = [];
+    const invalid: string[] = [];
+    for (const item of rawItems) {
+      const norm = normalizeTelegramIdentifier(item);
+      if (norm) {
+        if (!targets.includes(norm)) targets.push(norm);
+      } else {
+        invalid.push(item);
+      }
+    }
+    return { targets, invalid };
+  };
+
+  if (cmd === "/allow") {
+    const { targets, invalid } = parseTargets(rest);
+    if (targets.length === 0 && invalid.length === 0) return { action: "help" };
+    return { action: "add", targets, invalid };
+  }
+
+  if (cmd === "/revoke" || cmd === "/disallow") {
+    const { targets, invalid } = parseTargets(rest);
+    if (targets.length === 0 && invalid.length === 0) return { action: "help" };
+    return { action: "remove", targets, invalid };
+  }
+
+  if (cmd === "/whitelist") {
+    const sub = rest[0]?.toLowerCase();
+    if (!sub || sub === "list" || sub === "ls" || sub === "show") {
+      return { action: "list" };
+    }
+    if (sub === "add" || sub === "allow") {
+      const { targets, invalid } = parseTargets(rest.slice(1));
+      if (targets.length === 0 && invalid.length === 0) return { action: "help" };
+      return { action: "add", targets, invalid };
+    }
+    if (sub === "remove" || sub === "rm" || sub === "del" || sub === "delete" || sub === "revoke") {
+      const { targets, invalid } = parseTargets(rest.slice(1));
+      if (targets.length === 0 && invalid.length === 0) return { action: "help" };
+      return { action: "remove", targets, invalid };
+    }
+    return { action: "help" };
+  }
+
+  return null;
+}
+
+/**
+ * Checks whether a Telegram user is authorized to use the bot & Mini App:
+ * - When TELEGRAM_ADMIN_HANDLE is set: the admin is always allowed, and any other user
+ *   must be in the bot-managed `telegram_whitelist` DB table.
+ * - Fallback (when TELEGRAM_ADMIN_HANDLE is not set): uses legacy TELEGRAM_ALLOWED_HANDLES
+ *   if configured; otherwise open access.
+ */
+export async function isTelegramUserAllowed(user: {
   id?: number | null;
   username?: string | null;
-}): boolean {
-  const allowed = getAllowedTelegramSet();
-  if (!allowed) return true;
+}): Promise<boolean> {
+  const admins = getAdminTelegramSet();
+  if (admins) {
+    if (isTelegramAdmin(user)) return true;
 
-  if (user.username && allowed.has(user.username.replace(/^@/, "").toLowerCase())) {
+    const candidates: string[] = [];
+    if (user.username) {
+      candidates.push(user.username.replace(/^@/, "").toLowerCase());
+    }
+    if (user.id !== undefined && user.id !== null) {
+      candidates.push(String(user.id));
+    }
+    return isTelegramIdentifierWhitelisted(candidates);
+  }
+
+  const legacyAllowed = getLegacyAllowedTelegramSet();
+  if (!legacyAllowed) return true;
+
+  if (
+    user.username &&
+    legacyAllowed.has(user.username.replace(/^@/, "").toLowerCase())
+  ) {
     return true;
   }
-  if (user.id !== undefined && user.id !== null && allowed.has(String(user.id))) {
+  if (
+    user.id !== undefined &&
+    user.id !== null &&
+    legacyAllowed.has(String(user.id))
+  ) {
     return true;
   }
   return false;
@@ -58,10 +208,15 @@ export function isTelegramAuthRequired(): boolean {
   const explicit = process.env.REQUIRE_TELEGRAM_AUTH?.trim().toLowerCase();
   if (explicit === "true" || explicit === "1") return true;
   if (explicit === "false" || explicit === "0") return false;
-  // Default: enforce Telegram auth automatically in production when a bot token or whitelist is set
+  // Default: enforce Telegram auth automatically in production when a bot token, admin, or whitelist is set
   return (
     process.env.NODE_ENV === "production" &&
-    Boolean(process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_ALLOWED_HANDLES)
+    Boolean(
+      process.env.TELEGRAM_BOT_TOKEN ||
+        process.env.TELEGRAM_ADMIN_HANDLE ||
+        process.env.TELEGRAM_ADMIN_HANDLES ||
+        process.env.TELEGRAM_ALLOWED_HANDLES
+    )
   );
 }
 
@@ -131,11 +286,13 @@ export type AuthResult =
 
 /**
  * Authenticates & authorizes an incoming API request:
- * 1. If Telegram initData is present, verifies HMAC-SHA256 signature and checks TELEGRAM_ALLOWED_HANDLES.
+ * 1. If Telegram initData is present, verifies HMAC-SHA256 signature and checks admin/DB whitelist.
  * 2. If Telegram auth is required (production / REQUIRE_TELEGRAM_AUTH=true), rejects non-Telegram requests with 401.
  * 3. In local dev (when Telegram auth is not required), allows standalone browser usage via x-web-user-id.
  */
-export function authenticateApiRequest(request: Request): AuthResult {
+export async function authenticateApiRequest(
+  request: Request
+): Promise<AuthResult> {
   const initData = request.headers.get("x-telegram-init-data") ?? "";
   const botToken = process.env.TELEGRAM_BOT_TOKEN ?? "";
   const requireTg = isTelegramAuthRequired();
@@ -162,7 +319,7 @@ export function authenticateApiRequest(request: Request): AuthResult {
       };
     }
 
-    if (!isTelegramUserAllowed({ id: tgUser.id, username: tgUser.username })) {
+    if (!(await isTelegramUserAllowed({ id: tgUser.id, username: tgUser.username }))) {
       const handleLabel = tgUser.username ? `@${tgUser.username}` : `ID ${tgUser.id}`;
       return {
         ok: false,

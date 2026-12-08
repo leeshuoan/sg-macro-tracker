@@ -66,7 +66,7 @@ const CreateLogsRequestSchema = z.object({
 
 export async function GET(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
     const { searchParams } = new URL(request.url);
@@ -147,7 +147,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
     const body = await request.json();

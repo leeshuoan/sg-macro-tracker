@@ -7,7 +7,7 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
     const { id } = await context.params;

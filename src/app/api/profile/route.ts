@@ -13,7 +13,7 @@ const UpdateProfileSchema = z.object({
 
 export async function GET(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
     const profile = await getOrCreateProfile(user.userId, {
@@ -31,7 +31,7 @@ export async function GET(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const auth = authenticateApiRequest(request);
+    const auth = await authenticateApiRequest(request);
     if (!auth.ok) return auth.response;
     const user = auth.user;
     const body = await request.json();

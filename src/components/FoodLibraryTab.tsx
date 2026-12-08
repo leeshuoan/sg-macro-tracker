@@ -416,9 +416,9 @@ export function FoodLibraryTab({
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
           {view === "mine" ? (
             <>
-              No saved custom foods yet. Tap <strong>+ Add Custom</strong> above
-              or tick <strong>Also save to My Saved Foods</strong> when logging a
-              meal.
+              No saved custom foods yet. Tap <strong>+ Add Custom</strong> above,
+              tap <strong>Save</strong> on any AI/web search result, or tick{" "}
+              <strong>Also save to My Saved Foods</strong> when logging a meal.
             </>
           ) : (
             <>

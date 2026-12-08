@@ -264,6 +264,7 @@ export function MacroTrackerApp() {
                 await loadDashboard(selectedDate);
                 showToast(msg);
               }}
+              onNotify={showToast}
             />
 
             {/* Today's Logged Meals */}

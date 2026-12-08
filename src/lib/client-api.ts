@@ -8,6 +8,7 @@ import type {
   NutritionLookupResult,
   ParsedMealItem,
   SgFood,
+  SourceType,
   UserProfile,
   WeeklyAveragePoint,
 } from "@/types/nutrition";
@@ -233,11 +234,13 @@ export const clientApi = {
     name: string;
     brand?: string | null;
     category: FoodCategory;
+    aliases?: string[];
     serving_desc: string;
     calories: number;
     protein_g: number;
     carbs_g: number;
     fat_g: number;
+    source_type?: SourceType;
     source_name?: string | null;
     source_url?: string | null;
     notes?: string | null;

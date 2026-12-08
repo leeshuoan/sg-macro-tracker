@@ -5,6 +5,10 @@ import {
   getLastNDaysSg,
   getSgToday,
 } from "@/lib/date-sg";
+import {
+  buildSaveFoodPayloadFromParsedItem,
+  toSgFoodRecord,
+} from "@/lib/save-food";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type {
   DailyTrendPoint,
@@ -456,6 +460,33 @@ export async function getRecentTrends(
   return { trends, weekLogs: logs };
 }
 
+export async function saveParsedItemsToUserFoods(params: {
+  userId: string;
+  items: ParsedMealItem[];
+  rawQuery?: string | null;
+  profileDefaults?: { telegramId?: number | null; displayName?: string };
+}): Promise<SgFood[]> {
+  await getOrCreateProfile(params.userId, params.profileDefaults);
+  const savedFoods: SgFood[] = [];
+  const isSingleItemResult = params.items.length === 1;
+
+  for (const item of params.items) {
+    const payload = buildSaveFoodPayloadFromParsedItem(item, {
+      rawQuery: params.rawQuery,
+      isSingleItemResult,
+    });
+    const slug = slugifyFood(
+      `${payload.brand ?? "custom"}-${payload.name}-${payload.serving_desc}`
+    );
+    const saved = await upsertSgFood(
+      toSgFoodRecord(payload, slug, params.userId)
+    );
+    savedFoods.push(saved);
+  }
+
+  return savedFoods;
+}
+
 export async function insertMealLogs(params: {
   userId: string;
   loggedDate: string;
@@ -464,53 +495,42 @@ export async function insertMealLogs(params: {
   loggedVia: LoggedVia;
   items: ParsedMealItem[];
   cacheVerifiedToDb?: boolean;
+  saveToMyFoods?: boolean;
   profileDefaults?: { telegramId?: number | null; displayName?: string };
 }): Promise<MealLog[]> {
   await getOrCreateProfile(params.userId, params.profileDefaults);
 
-  // Optionally cache newly discovered web-grounded brand items into sg_foods
+  // Save items to the user's private My Saved Foods either when explicitly requested
+  // (for any AI estimate, hawker dish, or web result) or when auto-caching newly
+  // discovered web-grounded brand items.
   const cachedIds = new Map<number, string>();
-  if (params.cacheVerifiedToDb) {
-    for (let i = 0; i < params.items.length; i++) {
-      const item = params.items[i];
-      if (
+  const isSingleItemResult = params.items.length === 1;
+  for (let i = 0; i < params.items.length; i++) {
+    const item = params.items[i];
+    const explicitSave = Boolean(params.saveToMyFoods || item.save_to_my_foods);
+    const autoCacheVerified = Boolean(
+      params.cacheVerifiedToDb &&
         item.can_cache_to_db &&
         !item.matched_food_id &&
         (item.source_type === "web_grounded" ||
           item.source_type === "brand_official")
-      ) {
-        const slug = slugifyFood(
-          `${item.brand ?? "sg"}-${item.item_name}-${item.serving_desc}`
+    );
+
+    if (explicitSave || autoCacheVerified) {
+      const payload = buildSaveFoodPayloadFromParsedItem(item, {
+        rawQuery: params.rawQuery,
+        isSingleItemResult,
+      });
+      const slug = slugifyFood(
+        `${payload.brand ?? (explicitSave ? "custom" : "sg")}-${payload.name}-${payload.serving_desc}`
+      );
+      try {
+        const saved = await upsertSgFood(
+          toSgFoodRecord(payload, slug, params.userId)
         );
-        try {
-          const saved = await upsertSgFood({
-            slug,
-            name: item.item_name,
-            brand: item.brand,
-            category: item.category ?? "other",
-            aliases: [item.item_name.toLowerCase()],
-            serving_desc: item.serving_desc,
-            calories: Math.round(item.calories / Math.max(item.quantity, 0.01)),
-            protein_g:
-              Math.round(
-                (item.protein_g / Math.max(item.quantity, 0.01)) * 10
-              ) / 10,
-            carbs_g:
-              Math.round((item.carbs_g / Math.max(item.quantity, 0.01)) * 10) /
-              10,
-            fat_g:
-              Math.round((item.fat_g / Math.max(item.quantity, 0.01)) * 10) /
-              10,
-            source_type: item.source_type,
-            source_name: item.source_name,
-            source_url: item.source_url,
-            notes: item.notes,
-            owner_user_id: params.userId,
-          });
-          if (saved.id) cachedIds.set(i, saved.id);
-        } catch {
-          // Non-fatal: still save the user's meal log
-        }
+        if (saved.id) cachedIds.set(i, saved.id);
+      } catch {
+        // Non-fatal: still save the user's meal log
       }
     }
   }
@@ -532,7 +552,7 @@ export async function insertMealLogs(params: {
     source_name: item.source_name ?? null,
     source_url: item.source_url ?? null,
     confidence: item.confidence ?? "medium",
-    food_id: item.matched_food_id ?? cachedIds.get(idx) ?? null,
+    food_id: cachedIds.get(idx) ?? item.matched_food_id ?? null,
     logged_via: params.loggedVia,
   }));
 

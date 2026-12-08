@@ -9,6 +9,7 @@ import {
   getPendingBotLog,
   insertMealLogs,
   markPendingBotLogStatus,
+  saveParsedItemsToUserFoods,
   sumMacros,
   updateProfileGoals,
 } from "@/lib/repository";
@@ -293,6 +294,10 @@ async function handleTextMessage(msg: NonNullable<TelegramUpdate["message"]>) {
   const keyboard: InlineKeyboardButton[][] = [
     [
       { text: "✅ Log Meal", callback_data: `confirm:${pendingId}` },
+      { text: "🔖 Log & Save", callback_data: `confirm_save:${pendingId}` },
+    ],
+    [
+      { text: "💾 Save to My Foods", callback_data: `save_food:${pendingId}` },
       { text: "❌ Cancel", callback_data: `cancel:${pendingId}` },
     ],
   ];
@@ -368,7 +373,48 @@ async function handleCallbackQuery(
     return;
   }
 
-  if (action === "confirm") {
+  if (action === "save_food") {
+    const displayName =
+      [cb.from.first_name, cb.from.last_name].filter(Boolean).join(" ") ||
+      cb.from.username ||
+      `TG ${cb.from.id}`;
+
+    const savedFoods = await saveParsedItemsToUserFoods({
+      userId: pending.user_id,
+      items: pending.items,
+      rawQuery: pending.raw_query,
+      profileDefaults: {
+        telegramId: cb.from.id,
+        displayName,
+      },
+    });
+
+    const miniAppBtn = getMiniAppButton();
+    const updatedKeyboard: InlineKeyboardButton[][] = [
+      [
+        { text: "✅ Log Meal", callback_data: `confirm:${pendingId}` },
+        { text: "❌ Cancel", callback_data: `cancel:${pendingId}` },
+      ],
+    ];
+    if (miniAppBtn) {
+      updatedKeyboard.push([miniAppBtn]);
+    }
+
+    await telegramApi("answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: `Saved ${savedFoods.length} item(s) to My Saved Foods!`,
+    });
+
+    await telegramApi("editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: updatedKeyboard },
+    });
+    return;
+  }
+
+  if (action === "confirm" || action === "confirm_save") {
+    const alsoSaveFoods = action === "confirm_save";
     const today = getSgToday();
     const displayName =
       [cb.from.first_name, cb.from.last_name].filter(Boolean).join(" ") ||
@@ -383,6 +429,7 @@ async function handleCallbackQuery(
       loggedVia: "telegram_bot",
       items: pending.items,
       cacheVerifiedToDb: true,
+      saveToMyFoods: alsoSaveFoods,
       profileDefaults: {
         telegramId: cb.from.id,
         displayName,
@@ -401,11 +448,15 @@ async function handleCallbackQuery(
 
     await telegramApi("answerCallbackQuery", {
       callback_query_id: cb.id,
-      text: `Logged ${mealTotals.calories} kcal!`,
+      text: alsoSaveFoods
+        ? `Logged ${mealTotals.calories} kcal & saved to My Foods!`
+        : `Logged ${mealTotals.calories} kcal!`,
     });
 
     const summary = [
-      `✅ <b>Logged!</b> <i>(${escapeHtml(pending.raw_query)})</i>`,
+      alsoSaveFoods
+        ? `✅ <b>Logged &amp; saved to My Foods!</b> <i>(${escapeHtml(pending.raw_query)})</i>`
+        : `✅ <b>Logged!</b> <i>(${escapeHtml(pending.raw_query)})</i>`,
       `+${mealTotals.calories} kcal (P ${mealTotals.protein_g}g · C ${mealTotals.carbs_g}g · F ${mealTotals.fat_g}g)\n`,
       `<b>Today's Total:</b> ${dayTotals.calories} / ${profile.daily_calories} kcal (${
         remaining >= 0 ? `${remaining} left` : `${Math.abs(remaining)} over`

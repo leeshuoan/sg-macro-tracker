@@ -51,6 +51,7 @@ const SaveLogItemSchema = z.object({
   notes: z.string().nullable().optional().default(null),
   matched_food_id: z.string().nullable().optional().default(null),
   can_cache_to_db: z.boolean().optional().default(false),
+  save_to_my_foods: z.boolean().optional().default(false),
 });
 
 const CreateLogsRequestSchema = z.object({

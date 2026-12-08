@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import {
+  Bookmark,
+  BookmarkCheck,
   Check,
   ExternalLink,
   Globe,
@@ -25,6 +27,10 @@ import {
   type EstimateTier,
   type MacroValues,
 } from "@/lib/number-input";
+import {
+  buildSaveFoodPayloadFromParsedItem,
+  getSaveFoodFingerprint,
+} from "@/lib/save-food";
 import type {
   MealType,
   NutritionLookupResult,
@@ -87,6 +93,8 @@ interface DraftRow {
   rangeBases: { low: MacroValues; mid: MacroValues; high: MacroValues } | null;
   tier: EstimateTier;
   qtyText: string;
+  isSavingFood: boolean;
+  savedFingerprint: string | null;
 }
 
 const ESTIMATE_TIERS: Array<{
@@ -106,11 +114,13 @@ function formatMultiplier(n: number): string {
 interface NaturalLanguageLoggerProps {
   selectedDate: string;
   onLogged: (message: string) => void;
+  onNotify?: (message: string) => void;
 }
 
 export function NaturalLanguageLogger({
   selectedDate,
   onLogged,
+  onNotify,
 }: NaturalLanguageLoggerProps) {
   const [mode, setMode] = useState<"lookup" | "custom">("lookup");
   const [query, setQuery] = useState("");
@@ -124,7 +134,7 @@ export function NaturalLanguageLogger({
   const [mealType, setMealType] = useState<MealType>(() =>
     suggestMealTypeBySgHour()
   );
-  const [cacheVerifiedToDb, setCacheVerifiedToDb] = useState(true);
+  const [saveToMyFoodsOnLog, setSaveToMyFoodsOnLog] = useState(false);
 
   // Custom meal (manual entry, zero web lookup) state
   const [customName, setCustomName] = useState("");
@@ -169,8 +179,13 @@ export function NaturalLanguageLogger({
             rangeBases,
             tier: "mid",
             qtyText: formatMultiplier(qty),
+            isSavingFood: false,
+            savedFingerprint: null,
           };
         })
+      );
+      setSaveToMyFoodsOnLog(
+        data.items.length > 0 && data.items.every((i) => Boolean(i.can_cache_to_db))
       );
       setMealType(data.suggested_meal_type);
     } catch (err) {
@@ -279,24 +294,96 @@ export function NaturalLanguageLogger({
     setDraftRows((prev) => prev.filter((_, i) => i !== index));
   }
 
+  function buildPayloadForRow(row: DraftRow) {
+    return buildSaveFoodPayloadFromParsedItem(row.item, {
+      basePerUnit: row.base,
+      rawQuery: result?.raw_query ?? query,
+      isSingleItemResult: draftRows.length === 1,
+      engineMode: result?.engine_mode,
+    });
+  }
+
+  async function handleSaveRowToFoods(index: number) {
+    const row = draftRows[index];
+    if (!row || row.isSavingFood) return;
+
+    const payload = buildPayloadForRow(row);
+    const fingerprint = getSaveFoodFingerprint(payload);
+    const isUpdate = row.savedFingerprint !== null;
+
+    setError(null);
+    triggerHaptic("light");
+    setDraftRows((prev) =>
+      prev.map((r, idx) => (idx === index ? { ...r, isSavingFood: true } : r))
+    );
+
+    try {
+      const created = await clientApi.createFood(payload);
+      setDraftRows((prev) =>
+        prev.map((r, idx) =>
+          idx === index
+            ? {
+                ...r,
+                isSavingFood: false,
+                savedFingerprint: fingerprint,
+                item: {
+                  ...r.item,
+                  matched_food_id: created.food.id ?? r.item.matched_food_id,
+                },
+              }
+            : r
+        )
+      );
+      triggerHaptic("success");
+      onNotify?.(
+        `${isUpdate ? "Updated" : "Saved"} ${payload.name} (${payload.calories} kcal / ${payload.serving_desc}) in My Saved Foods`
+      );
+    } catch (err) {
+      setDraftRows((prev) =>
+        prev.map((r, idx) =>
+          idx === index ? { ...r, isSavingFood: false } : r
+        )
+      );
+      setError(
+        err instanceof Error ? err.message : "Failed to save to My Saved Foods"
+      );
+      triggerHaptic("error");
+    }
+  }
+
   async function handleSave() {
-    if (draftItems.length === 0) return;
+    if (draftRows.length === 0) return;
     setIsSaving(true);
     setError(null);
     try {
+      const itemsToLog = draftRows.map((row) => {
+        const currentFp = getSaveFoodFingerprint(buildPayloadForRow(row));
+        const alreadySavedCurrent = row.savedFingerprint === currentFp;
+        return {
+          ...row.item,
+          save_to_my_foods: saveToMyFoodsOnLog && !alreadySavedCurrent,
+        };
+      });
+      const willSaveCount = itemsToLog.filter((i) => i.save_to_my_foods).length;
+
       await clientApi.saveLogs({
         logged_date: selectedDate,
         meal_type: mealType,
         raw_query: result?.raw_query ?? query,
-        cache_verified_to_db: cacheVerifiedToDb,
-        items: draftItems,
+        cache_verified_to_db: saveToMyFoodsOnLog,
+        items: itemsToLog,
       });
-      const totalCals = draftItems.reduce((s, i) => s + i.calories, 0);
+      const totalCals = itemsToLog.reduce((s, i) => s + i.calories, 0);
       triggerHaptic("success");
       setResult(null);
       setDraftRows([]);
       setQuery("");
-      onLogged(`Saved ${draftItems.length} item(s) (+${Math.round(totalCals)} kcal)`);
+      setSaveToMyFoodsOnLog(false);
+      onLogged(
+        willSaveCount > 0
+          ? `Logged ${itemsToLog.length} item(s) (+${Math.round(totalCals)} kcal) & saved to My Foods`
+          : `Saved ${itemsToLog.length} item(s) (+${Math.round(totalCals)} kcal)`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save meal");
       triggerHaptic("error");
@@ -694,6 +781,10 @@ export function NaturalLanguageLogger({
           <div className="space-y-2.5">
             {draftRows.map((row, idx) => {
               const { item } = row;
+              const currentFp = getSaveFoodFingerprint(buildPayloadForRow(row));
+              const isSavedCurrent = row.savedFingerprint === currentFp;
+              const needsUpdate = row.savedFingerprint !== null && !isSavedCurrent;
+
               return (
               <div
                 key={`${item.item_name}-${idx}`}
@@ -729,14 +820,52 @@ export function NaturalLanguageLogger({
                       )}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => removeItem(idx)}
-                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-rose-600"
-                    aria-label="Remove item"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={row.isSavingFood || isSavedCurrent}
+                      onClick={() => handleSaveRowToFoods(idx)}
+                      title={
+                        isSavedCurrent
+                          ? "Saved in My Saved Foods"
+                          : needsUpdate
+                          ? "Update saved food with edited macros"
+                          : "Save to My Saved Foods (1× serving)"
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                        isSavedCurrent
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                          : needsUpdate
+                          ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                          : "border-teal-200 bg-white text-teal-700 hover:bg-teal-50"
+                      } disabled:cursor-default`}
+                    >
+                      {row.isSavingFood ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isSavedCurrent ? (
+                        <BookmarkCheck className="h-3.5 w-3.5" />
+                      ) : (
+                        <Bookmark className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {row.isSavingFood
+                          ? "Saving"
+                          : isSavedCurrent
+                          ? "Saved"
+                          : needsUpdate
+                          ? "Update"
+                          : "Save"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeItem(idx)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-rose-600"
+                      aria-label="Remove item"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Estimate Range Picker (ONLY shown when certainty < 90%) */}
@@ -909,15 +1038,19 @@ export function NaturalLanguageLogger({
               ))}
             </div>
 
-            {draftItems.some((i) => i.can_cache_to_db) && (
+            {draftRows.some(
+              (row) =>
+                row.savedFingerprint !==
+                getSaveFoodFingerprint(buildPayloadForRow(row))
+            ) && (
               <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
                 <input
                   type="checkbox"
-                  checked={cacheVerifiedToDb}
-                  onChange={(e) => setCacheVerifiedToDb(e.target.checked)}
+                  checked={saveToMyFoodsOnLog}
+                  onChange={(e) => setSaveToMyFoodsOnLog(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600"
                 />
-                Save newly verified item(s) to My Saved Foods (private) for faster future lookups
+                Also save to My Saved Foods (private) for 1-tap logging later
               </label>
             )}
 

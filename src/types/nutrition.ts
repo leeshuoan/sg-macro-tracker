@@ -73,6 +73,7 @@ export interface ParsedMealItem {
   matched_food_id?: string | null;
   matched_slug?: string | null;
   can_cache_to_db?: boolean;
+  save_to_my_foods?: boolean;
 }
 
 export interface NutritionLookupResult {

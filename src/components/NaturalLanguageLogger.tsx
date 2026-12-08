@@ -13,7 +13,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  Trash2,
   X,
 } from "lucide-react";
 import { NumericInput } from "@/components/NumericInput";
@@ -288,10 +287,6 @@ export function NaturalLanguageLogger({
         };
       })
     );
-  }
-
-  function removeItem(index: number) {
-    setDraftRows((prev) => prev.filter((_, i) => i !== index));
   }
 
   function buildPayloadForRow(row: DraftRow) {
@@ -778,7 +773,7 @@ export function NaturalLanguageLogger({
           )}
 
           {/* Editable Item Cards */}
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {draftRows.map((row, idx) => {
               const { item } = row;
               const currentFp = getSaveFoodFingerprint(buildPayloadForRow(row));
@@ -788,39 +783,14 @@ export function NaturalLanguageLogger({
               return (
               <div
                 key={`${item.item_name}-${idx}`}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                className="space-y-3 rounded-xl border border-slate-200/90 bg-slate-50/60 p-3.5"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-semibold text-slate-900">
-                        {item.brand ? `${item.brand} · ` : ""}
-                        {item.item_name}
-                      </span>
-                      <SourceBadge sourceType={item.source_type} />
-                    </div>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {item.serving_desc}
-                      {item.source_name && (
-                        <>
-                          {" · "}
-                          {item.source_url ? (
-                            <a
-                              href={item.source_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-teal-700 underline decoration-teal-300 hover:text-teal-900"
-                            >
-                              {item.source_name}
-                            </a>
-                          ) : (
-                            <span>{item.source_name}</span>
-                          )}
-                        </>
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                <div className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h4 className="min-w-0 text-sm font-semibold leading-snug text-slate-900">
+                      {item.brand ? `${item.brand} · ` : ""}
+                      {item.item_name}
+                    </h4>
                     <button
                       type="button"
                       disabled={row.isSavingFood || isSavedCurrent}
@@ -832,7 +802,7 @@ export function NaturalLanguageLogger({
                           ? "Update saved food with edited macros"
                           : "Save to My Saved Foods (1× serving)"
                       }
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
                         isSavedCurrent
                           ? "border-emerald-200 bg-emerald-50 text-emerald-700"
                           : needsUpdate
@@ -857,21 +827,35 @@ export function NaturalLanguageLogger({
                           : "Save"}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => removeItem(idx)}
-                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-rose-600"
-                      aria-label="Remove item"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500">
+                    <SourceBadge sourceType={item.source_type} />
+                    <span>{item.serving_desc}</span>
+                    {item.source_name && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        {item.source_url ? (
+                          <a
+                            href={item.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-teal-700 underline decoration-teal-300 hover:text-teal-900"
+                          >
+                            {item.source_name}
+                          </a>
+                        ) : (
+                          <span>{item.source_name}</span>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
 
                 {/* Estimate Range Picker (ONLY shown when certainty < 90%) */}
                 {row.rangeBases && (
-                  <div className="mt-2.5 rounded-lg border border-amber-200/80 bg-amber-50/50 p-2">
-                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-amber-900/80">
+                  <div className="rounded-lg border border-amber-200/70 bg-amber-50/40 p-2">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-amber-900/75">
                       <span>Estimate Range</span>
                       <span>
                         {item.certainty_pct
@@ -915,31 +899,12 @@ export function NaturalLanguageLogger({
                   </div>
                 )}
 
-                {/* Quick & Custom portion multiplier */}
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-slate-500">
-                    Portion:
+                {/* Portion stepper & editable input */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-600">
+                    Portion
                   </span>
-                  {[0.5, 0.75, 1, 1.5, 2].map((mult) => (
-                    <button
-                      key={mult}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic("light");
-                        applyMultiplier(idx, mult);
-                      }}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
-                        Math.abs(item.quantity - mult) < 0.005
-                          ? "bg-teal-600 text-white"
-                          : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      {mult}×
-                    </button>
-                  ))}
-
-                  {/* Custom multiplier stepper & free-text input */}
-                  <div className="ml-auto inline-flex items-center rounded-lg border border-slate-200 bg-white">
+                  <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xs">
                     <button
                       type="button"
                       onClick={() => {
@@ -949,23 +914,25 @@ export function NaturalLanguageLogger({
                           Math.max(0.25, Math.round((item.quantity - 0.25) * 100) / 100)
                         );
                       }}
-                      className="px-1.5 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      className="px-2.5 py-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
                       aria-label="Decrease portion"
                     >
-                      <Minus className="h-3 w-3" />
+                      <Minus className="h-3.5 w-3.5" />
                     </button>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={draftRows[idx]?.qtyText ?? formatMultiplier(item.quantity)}
-                      onChange={(e) => handleCustomQtyChange(idx, e.target.value)}
-                      onBlur={() => handleCustomQtyBlur(idx)}
-                      aria-label="Custom portion multiplier"
-                      className="w-11 border-x border-slate-200 py-0.5 text-center text-[11px] font-semibold tabular-nums text-slate-900 focus:bg-teal-50/40 focus:outline-none"
-                    />
-                    <span className="pl-1 text-[10px] font-semibold text-slate-400">
-                      ×
-                    </span>
+                    <div className="inline-flex items-center border-x border-slate-200 px-1.5 focus-within:bg-teal-50/40">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={draftRows[idx]?.qtyText ?? formatMultiplier(item.quantity)}
+                        onChange={(e) => handleCustomQtyChange(idx, e.target.value)}
+                        onBlur={() => handleCustomQtyBlur(idx)}
+                        aria-label="Portion multiplier"
+                        className="w-10 bg-transparent py-1 text-center text-xs font-semibold tabular-nums text-slate-900 focus:outline-none"
+                      />
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        ×
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -975,26 +942,26 @@ export function NaturalLanguageLogger({
                           Math.round((item.quantity + 0.25) * 100) / 100
                         );
                       }}
-                      className="px-1.5 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      className="px-2.5 py-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
                       aria-label="Increase portion"
                     >
-                      <Plus className="h-3 w-3" />
+                      <Plus className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
 
                 {/* Inline editable macros (NumericInput prevents "017" leading-zero bug) */}
-                <div className="mt-2.5 grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-4 gap-2">
                   {(
                     [
-                      ["calories", "Kcal", false, 0],
-                      ["protein_g", "Protein (g)", true, 1],
-                      ["carbs_g", "Carbs (g)", true, 1],
-                      ["fat_g", "Fat (g)", true, 1],
+                      ["calories", "Kcal", false, 0, "text-slate-500"],
+                      ["protein_g", "Protein (g)", true, 1, "text-emerald-700"],
+                      ["carbs_g", "Carbs (g)", true, 1, "text-amber-700"],
+                      ["fat_g", "Fat (g)", true, 1, "text-rose-700"],
                     ] as const
-                  ).map(([field, label, allowDecimal, maxDecimals]) => (
+                  ).map(([field, label, allowDecimal, maxDecimals, labelCls]) => (
                     <label key={field} className="block">
-                      <span className="block text-[10px] font-medium text-slate-500">
+                      <span className={`block text-[10px] font-medium ${labelCls}`}>
                         {label}
                       </span>
                       <NumericInput
@@ -1003,15 +970,15 @@ export function NaturalLanguageLogger({
                         allowDecimal={allowDecimal}
                         maxDecimals={maxDecimals}
                         ariaLabel={label}
-                        className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold tabular-nums text-slate-900 focus:border-teal-500 focus:outline-none"
                       />
                     </label>
                   ))}
                 </div>
 
                 {item.notes && (
-                  <p className="mt-2 text-[11px] text-slate-500">
-                    ℹ️ {item.notes}
+                  <p className="text-[11px] leading-relaxed text-slate-500">
+                    {item.notes}
                   </p>
                 )}
               </div>
